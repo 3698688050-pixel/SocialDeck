@@ -203,4 +203,27 @@ describe('侧栏状态', () => {
     expect(bridge.calls).toContain('retry_site:x');
     expect(screen.getByRole('button', { name: '设置' })).toBeEnabled();
   });
+
+  it('shows unresponsive state as retryable warning and retries target site', async () => {
+    const bridge = new FakeBridge();
+    render(<App bridge={bridge} />);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'WhatsApp' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+    act(() =>
+      bridge.push({
+        active: 'whatsapp',
+        target: 'whatsapp',
+        phase: 'unresponsive',
+        host: 'web.whatsapp.com',
+      }),
+    );
+    const label = await screen.findByText('页面无响应');
+    expect(label).toHaveClass('warn');
+    fireEvent.click(screen.getByRole('button', { name: /重试/ }));
+    expect(bridge.calls).toContain('retry_site:whatsapp');
+  });
 });

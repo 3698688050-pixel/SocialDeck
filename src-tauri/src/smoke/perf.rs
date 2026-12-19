@@ -8,6 +8,43 @@ use std::{
 };
 use tauri::Manager;
 
+const SWITCH_THRESHOLD_MS: f64 = 200.0;
+
+pub(super) fn validate_loaded(phases: &[Option<Phase>; 4]) -> Result<(), String> {
+    if phases.iter().all(|phase| *phase == Some(Phase::Ready)) {
+        Ok(())
+    } else {
+        Err(format!("PERF invalid run: not all sites Ready: {phases:?}"))
+    }
+}
+
+pub(super) fn validate_latencies(
+    values: &[f64],
+    expected: usize,
+    label: &str,
+) -> Result<(), String> {
+    if values.len() != expected {
+        return Err(format!(
+            "PERF failed: expected {expected} {label} samples, got {}",
+            values.len()
+        ));
+    }
+    if values.iter().any(|value| value.is_nan()) {
+        return Err(format!("PERF failed: invalid NaN in {label} samples"));
+    }
+    let over = values
+        .iter()
+        .filter(|value| **value > SWITCH_THRESHOLD_MS)
+        .count();
+    if over > 0 {
+        let max = values.iter().copied().fold(0.0_f64, f64::max);
+        return Err(format!(
+            "PERF failed: {over} {label} switch(es) exceeded {SWITCH_THRESHOLD_MS} ms (max={max:.2})"
+        ));
+    }
+    Ok(())
+}
+
 pub fn mark_startup(stage: &str) {
     if let Ok(value) = std::env::var("SOCIALDECK_PERF") {
         let start: u128 = value.parse().unwrap();
@@ -35,25 +72,52 @@ pub(super) fn exercise(host: &Host, c: &Control) {
         if site != Site::Whatsapp {
             c.choose(site, false).unwrap();
         }
-        wait(c, 25, |r| r.active == Some(site));
+        wait(c, 55, |r| {
+            r.active == Some(site)
+                && !matches!(
+                    r.phases[site as usize],
+                    None | Some(Phase::Creating | Phase::Loading)
+                )
+        });
     }
-    let loaded = wait(c, 65, |r| {
+    let loaded = wait(c, 5, |r| {
         r.phases
             .iter()
             .all(|p| !matches!(p, None | Some(Phase::Creating | Phase::Loading)))
     });
+    let mut loaded = loaded;
+    if validate_loaded(&loaded.phases).is_err() {
+        println!("PERF initial_phases={:?}", loaded.phases);
+        for site in Site::ALL {
+            let index = site as usize;
+            if loaded.phases[index] != Some(Phase::Ready) {
+                c.choose(site, true).unwrap();
+                let retried = wait(c, 60, |r| {
+                    r.active == Some(site)
+                        && r.ids[index] != loaded.ids[index]
+                        && !matches!(
+                            r.phases[index],
+                            None | Some(Phase::Creating | Phase::Loading)
+                        )
+                });
+                println!("PERF retry={site:?} phase={:?}", retried.phases[index]);
+                loaded = retried;
+            }
+        }
+        if loaded.active != Some(Site::Telegram) {
+            c.choose(Site::Telegram, false).unwrap();
+            loaded = wait(c, 10, |r| r.active == Some(Site::Telegram));
+        }
+    }
     println!(
         "PERF phases={:?} size={} scale={}",
         loaded.phases,
         loaded.width,
         host.scale_factor().unwrap()
     );
-    if !loaded
-        .phases
-        .iter()
-        .all(|phase| *phase == Some(Phase::Ready))
-    {
-        println!("PERF incomplete navigation, do not compare against fully loaded runs");
+    std::io::stdout().flush().unwrap();
+    if let Err(err) = validate_loaded(&loaded.phases) {
+        panic!("{err}");
     }
     thread::sleep(Duration::from_secs(3));
     // Timestamp from a local React click until the matching Rust-confirmed selection
@@ -111,6 +175,10 @@ pub(super) fn exercise(host: &Host, c: &Control) {
         values[199],
         values.iter().filter(|v| **v > 200.).count()
     );
+    std::io::stdout().flush().unwrap();
+    if let Err(err) = validate_latencies(&values, 200, "switch") {
+        panic!("{err}");
+    }
     println!("PERF idle");
     std::io::stdout().flush().unwrap();
     let mut done = String::new();
@@ -121,7 +189,48 @@ pub(super) fn exercise(host: &Host, c: &Control) {
         "PERF final={:?} low_memory={:?}",
         final_state.phases, final_state.low_memory
     );
+    std::io::stdout().flush().unwrap();
+    if let Err(err) = validate_loaded(&final_state.phases) {
+        panic!("{err}");
+    }
     assert!(!final_state.low_memory[Site::Telegram as usize]);
     let recovery: Vec<f64> = (0..4).map(measure).collect();
     println!("PERF resume_ms={recovery:.2?}");
+    std::io::stdout().flush().unwrap();
+    if let Err(err) = validate_latencies(&recovery, 4, "resume") {
+        panic!("{err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_incomplete_or_failed_navigation() {
+        assert!(validate_loaded(&[Some(Phase::Ready); 4]).is_ok());
+        for bad in [
+            None,
+            Some(Phase::Failed),
+            Some(Phase::Timeout),
+            Some(Phase::Partial),
+            Some(Phase::Unresponsive),
+        ] {
+            assert!(validate_loaded(&[
+                Some(Phase::Ready),
+                bad,
+                Some(Phase::Ready),
+                Some(Phase::Ready),
+            ])
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_latencies_over_threshold_or_wrong_count() {
+        assert!(validate_latencies(&[12.0, 200.0, 18.5, 40.0], 4, "resume").is_ok());
+        assert!(validate_latencies(&[12.0, 200.1, 18.5, 40.0], 4, "resume").is_err());
+        assert!(validate_latencies(&[12.0, 18.5, 40.0], 4, "resume").is_err());
+        assert!(validate_latencies(&[12.0, f64::NAN, 18.5, 40.0], 4, "resume").is_err());
+    }
 }

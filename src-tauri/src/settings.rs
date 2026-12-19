@@ -21,12 +21,18 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    pub fn try_load(root: &Path) -> io::Result<Self> {
+        match fs::read_to_string(root.join("settings.json")) {
+            Ok(text) => Ok(serde_json::from_str(&text).unwrap_or_default()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Missing or malformed local preferences fall back to defaults without rewriting the file.
+    #[cfg(any(test, feature = "smoke"))]
     pub fn load(root: &Path) -> Self {
-        fs::read_to_string(root.join("settings.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        Self::try_load(root).unwrap_or_default()
     }
 
     pub fn save(self, root: &Path) -> io::Result<()> {
@@ -41,12 +47,16 @@ impl Preferences {
 
 pub struct SettingsStore {
     root: PathBuf,
-    current: Mutex<Preferences>,
+    current: Mutex<Result<Preferences, &'static str>>,
 }
 
 impl SettingsStore {
+    fn load_state(root: &Path) -> Result<Preferences, &'static str> {
+        Preferences::try_load(root).map_err(|_| "load_failed")
+    }
+
     pub fn new(root: PathBuf) -> Self {
-        let current = Preferences::load(&root);
+        let current = Self::load_state(&root);
         Self {
             root,
             current: Mutex::new(current),
@@ -56,15 +66,23 @@ impl SettingsStore {
     pub fn current(&self) -> Result<Preferences, &'static str> {
         self.current
             .lock()
-            .map(|value| *value)
             .map_err(|_| "preferences_unavailable")
+            .and_then(|value| *value)
+    }
+
+    /// Re-read from disk so retry after fixing permissions or locks observes the file.
+    pub fn reload(&self) -> Result<Preferences, &'static str> {
+        let mut current = self.current.lock().map_err(|_| "preferences_unavailable")?;
+        let fresh = Self::load_state(&self.root);
+        *current = fresh;
+        fresh
     }
 
     /// Only publish a new cached value after the file has been saved successfully.
     pub fn update(&self, next: Preferences) -> Result<Preferences, &'static str> {
         let mut current = self.current.lock().map_err(|_| "preferences_unavailable")?;
         next.save(&self.root).map_err(|_| "save_failed")?;
-        *current = next;
+        *current = Ok(next);
         Ok(next)
     }
 }
@@ -157,5 +175,59 @@ mod tests {
             Err("save_failed")
         );
         assert_eq!(store.current().unwrap().theme, Theme::Dark);
+    }
+
+    #[test]
+    fn directory_at_settings_path_reports_load_error_and_recovers() {
+        let root = TestRoot::new("dir");
+        let path = root.0.join("settings.json");
+        fs::create_dir(&path).unwrap();
+        assert!(Preferences::try_load(&root.0).is_err());
+
+        let store = SettingsStore::new(root.0.clone());
+        assert_eq!(store.current(), Err("load_failed"));
+        assert_eq!(store.reload(), Err("load_failed"));
+
+        fs::remove_dir(&path).unwrap();
+        Preferences {
+            theme: Theme::Light,
+        }
+        .save(&root.0)
+        .unwrap();
+        assert_eq!(
+            store.reload(),
+            Ok(Preferences {
+                theme: Theme::Light
+            })
+        );
+        assert_eq!(
+            store.current(),
+            Ok(Preferences {
+                theme: Theme::Light
+            })
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_settings_file_reports_load_error_until_released() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = TestRoot::new("locked");
+        let path = root.0.join("settings.json");
+        Preferences { theme: Theme::Dark }.save(&root.0).unwrap();
+
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let store = SettingsStore::new(root.0.clone());
+        assert_eq!(store.current(), Err("load_failed"));
+        assert_eq!(store.reload(), Err("load_failed"));
+
+        drop(lock);
+        assert_eq!(store.reload(), Ok(Preferences { theme: Theme::Dark }));
     }
 }

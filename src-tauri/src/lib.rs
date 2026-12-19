@@ -158,7 +158,7 @@ async fn get_preferences(
     store: State<'_, SettingsStore>,
 ) -> Result<Preferences, &'static str> {
     authorize(&webview)?;
-    store.current()
+    store.reload()
 }
 #[tauri::command]
 async fn save_preferences(

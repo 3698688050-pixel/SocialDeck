@@ -7,6 +7,7 @@ export type Phase =
   | 'ready'
   | 'failed'
   | 'crashed'
+  | 'unresponsive'
   | 'timeout'
   | 'storage'
   | 'display';
@@ -44,6 +45,7 @@ export const PHASE_LABELS: Record<Phase, string> = {
   ready: '已加载',
   failed: '加载失败',
   crashed: '页面已停止',
+  unresponsive: '页面无响应',
   timeout: '加载超时',
   storage: '目录不可用',
   display: '显示失败',

@@ -64,6 +64,7 @@ pub enum Phase {
     Ready,
     Failed,
     Crashed,
+    Unresponsive,
     Timeout,
     Storage,
     Display,

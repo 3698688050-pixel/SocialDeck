@@ -38,47 +38,86 @@ impl Tab {
         }
     }
     fn observe(&mut self, site: Site, signal: Signal) {
-        match signal {
-            Signal::Started(id) => {
-                self.navigation = Some(id);
-                self.phase = Phase::Loading;
-                self.since = Instant::now();
-                self.host.clear();
-                self.blocked = None;
-                self.http = 0;
-                self.error = 0;
+        let url = match &signal {
+            Signal::Document(id) | Signal::Completed(id, ..) if self.navigation == Some(*id) => {
+                self.view.url().ok()
             }
-            Signal::Document(id) => {
-                if self.navigation == Some(id) && self.view.url().is_ok_and(|url| site.allows(&url))
-                {
-                    self.host = site.host().to_owned();
-                    if self.phase == Phase::Timeout {
-                        self.phase = Phase::Partial;
-                    }
+            _ => None,
+        };
+        self.observe_with_url(site, signal, url);
+    }
+    fn observe_with_url(&mut self, site: Site, signal: Signal, current_url: Option<tauri::Url>) {
+        observe_signal(
+            site,
+            signal,
+            current_url,
+            &mut self.phase,
+            &mut self.host,
+            &mut self.blocked,
+            &mut self.http,
+            &mut self.error,
+            &mut self.navigation,
+            &mut self.since,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn observe_signal(
+    site: Site,
+    signal: Signal,
+    current_url: Option<tauri::Url>,
+    phase: &mut Phase,
+    host: &mut String,
+    blocked: &mut Option<String>,
+    http: &mut i32,
+    error: &mut i32,
+    navigation: &mut Option<u64>,
+    since: &mut Instant,
+) {
+    match signal {
+        Signal::Started(id) => {
+            *navigation = Some(id);
+            *phase = Phase::Loading;
+            *since = Instant::now();
+            host.clear();
+            *blocked = None;
+            *http = 0;
+            *error = 0;
+        }
+        Signal::Document(id) => {
+            if *navigation == Some(id) && current_url.as_ref().is_some_and(|url| site.allows(url)) {
+                *host = site.host().to_owned();
+                if *phase == Phase::Timeout {
+                    *phase = Phase::Partial;
                 }
             }
-            Signal::Completed(id, success, http, error) if self.navigation == Some(id) => {
-                self.navigation = None;
-                self.http = http;
-                self.error = error;
-                let actual = self.view.url().ok().filter(|u| site.allows(u));
-                self.host = actual
-                    .as_ref()
-                    .and_then(|u| u.host_str())
-                    .unwrap_or_default()
-                    .to_owned();
-                self.phase = if success && actual.is_some() && http < 400 {
-                    Phase::Ready
-                } else {
-                    Phase::Failed
-                };
-            }
-            Signal::Completed(..) => {}
-            Signal::Blocked(host) => self.blocked = Some(host),
-            Signal::Gone => {
-                self.navigation = None;
-                self.phase = Phase::Crashed;
-            }
+        }
+        Signal::Completed(id, success, code, err) if *navigation == Some(id) => {
+            *navigation = None;
+            *http = code;
+            *error = err;
+            let actual = current_url.filter(|u| site.allows(u));
+            *host = actual
+                .as_ref()
+                .and_then(|u| u.host_str())
+                .unwrap_or_default()
+                .to_owned();
+            *phase = if success && actual.is_some() && code < 400 {
+                Phase::Ready
+            } else {
+                Phase::Failed
+            };
+        }
+        Signal::Completed(..) => {}
+        Signal::Blocked(target) => *blocked = Some(target),
+        Signal::Gone => {
+            *navigation = None;
+            *phase = Phase::Crashed;
+        }
+        Signal::Unresponsive => {
+            *navigation = None;
+            *phase = Phase::Unresponsive;
         }
     }
 }
@@ -413,6 +452,10 @@ impl Manager {
     fn flush_selection(&mut self) {
         self.selection.flush(|site| site.save(&self.root).is_ok());
     }
+    fn flush_selection_on_exit(&mut self) {
+        self.selection
+            .flush_on_exit(|site| site.save(&self.root).is_ok());
+    }
     fn next_deadline(&self) -> Option<Instant> {
         self.tabs
             .iter()
@@ -439,7 +482,7 @@ impl Manager {
                 if let Some(tab) = &mut self.tabs[site as usize] {
                     if Some(site) == foreground {
                         tab.foreground();
-                    } else if !tab.low_memory {
+                    } else if !tab.low_memory && tab.phase != Phase::Loading {
                         tab.low_memory = native::background(&tab.view, true);
                     }
                 }
@@ -452,6 +495,7 @@ impl Manager {
                 } else {
                     Phase::Partial
                 };
+                self.idle_at.get_or_insert(now + IDLE_DELAY);
                 changed = true;
             }
         }
@@ -501,6 +545,9 @@ impl Manager {
                         continue;
                     };
                     tab.observe(site, signal);
+                    if self.active != Some(site) && tab.phase != Phase::Loading && !tab.low_memory {
+                        self.idle_at = Some(Instant::now() + IDLE_DELAY);
+                    }
                     if self.active != Some(site) {
                         continue;
                     }
@@ -547,7 +594,7 @@ impl Manager {
             }
             self.publish();
         }
-        self.flush_selection();
+        self.flush_selection_on_exit();
         for tab in self.tabs.into_iter().flatten() {
             let _ = tab.view.close();
         }
@@ -563,5 +610,104 @@ impl Manager {
             let _ = rx.recv_timeout(Duration::from_secs(4));
         }
         self.host.app_handle().exit(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unresponsive_and_gone_transition_from_loading_or_ready() {
+        let mut phase = Phase::Loading;
+        let mut host = String::new();
+        let mut blocked = None;
+        let mut http = 0;
+        let mut error = 0;
+        let mut navigation = None;
+        let mut since = Instant::now();
+
+        observe_signal(
+            Site::X,
+            Signal::Started(7),
+            None,
+            &mut phase,
+            &mut host,
+            &mut blocked,
+            &mut http,
+            &mut error,
+            &mut navigation,
+            &mut since,
+        );
+        observe_signal(
+            Site::X,
+            Signal::Completed(7, true, 200, 0),
+            Some(Site::X.home()),
+            &mut phase,
+            &mut host,
+            &mut blocked,
+            &mut http,
+            &mut error,
+            &mut navigation,
+            &mut since,
+        );
+        assert_eq!(phase, Phase::Ready);
+
+        observe_signal(
+            Site::X,
+            Signal::Unresponsive,
+            None,
+            &mut phase,
+            &mut host,
+            &mut blocked,
+            &mut http,
+            &mut error,
+            &mut navigation,
+            &mut since,
+        );
+        assert_eq!(phase, Phase::Unresponsive);
+        assert_eq!(navigation, None);
+
+        observe_signal(
+            Site::X,
+            Signal::Started(8),
+            None,
+            &mut phase,
+            &mut host,
+            &mut blocked,
+            &mut http,
+            &mut error,
+            &mut navigation,
+            &mut since,
+        );
+        assert_eq!(phase, Phase::Loading);
+        observe_signal(
+            Site::X,
+            Signal::Unresponsive,
+            None,
+            &mut phase,
+            &mut host,
+            &mut blocked,
+            &mut http,
+            &mut error,
+            &mut navigation,
+            &mut since,
+        );
+        assert_eq!(phase, Phase::Unresponsive);
+        assert_eq!(navigation, None);
+
+        observe_signal(
+            Site::X,
+            Signal::Gone,
+            None,
+            &mut phase,
+            &mut host,
+            &mut blocked,
+            &mut http,
+            &mut error,
+            &mut navigation,
+            &mut since,
+        );
+        assert_eq!(phase, Phase::Crashed);
     }
 }

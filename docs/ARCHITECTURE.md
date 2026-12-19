@@ -43,7 +43,7 @@ flowchart LR
 
 加载阶段：`creating`、`loading`、`partial`、`ready`、`failed`、`crashed`、`timeout`、`storage`、`display`。创建、加载中为进度状态；`partial` 及后续状态显示重试。Rust 只把成功完成且 HTTP 状态小于 400 的导航标记为 `ready`；页面加载不等于已登录。
 
-`native.rs` 注册 WebView2 的导航开始、DOMContentLoaded、导航完成和进程失败回调。当前只处理浏览器/渲染进程退出；**渲染进程无响应尚未处理**，见 [R-02](REVIEW.md#r-02)。
+`native.rs` 注册 WebView2 的导航开始、DOMContentLoaded、导航完成和进程失败回调。当前已处理浏览器/渲染进程退出（`crashed`）及渲染进程无响应（`unresponsive`），见 [R-02](REVIEW.md#r-02)。
 
 ## 设置与偏好存储
 
@@ -52,13 +52,13 @@ flowchart LR
 - 位置：`app_local_data_dir()/settings.json`，Windows 默认 `%LOCALAPPDATA%\app.socialdeck.desktop\settings.json`。
 - 内容：`{"theme": "system" | "light" | "dark"}`，由 `SettingsStore` 用互斥锁串行更新。
 - 写入：先写 `settings.json.tmp`，`fs::rename` 替换正式文件；写入失败不更新内存缓存。
-- 读取：缺失/解析失败目前回退 `system`；**读取 I/O 错误也被当作默认值，尚未向 UI 报错**，见 [R-01](REVIEW.md#r-01)。
+- 读取：`NotFound` 与损坏 JSON 回退 `system`（保留原文件）；其他读取 I/O 错误返回 `load_failed`，并在打开设置或点击「重新读取」时重新读取，见 [R-01](REVIEW.md#r-01)。
 
 ### `last-site`
 
 - 位置：同上根目录的 `last-site`，内容是四个平台标签之一。
 - 调度：`LastSite` 合并 350 ms 内的选择；文件 IO 在管理器线程串行执行。
-- 退出：正常退出前 `flush_selection()` 补写待保存值；写失败后的退出重试缺口见 [R-04](REVIEW.md#r-04)。
+- 退出：正常退出前 `flush_selection_on_exit()` 会补写待保存或曾保存失败的站点，见 [R-04](REVIEW.md#r-04)。
 - 异常终止：在去抖窗口内强制结束可能恢复较早站点；这是已记录取舍。
 
 ## 安全与权限边界
@@ -76,7 +76,7 @@ flowchart LR
 - `Snapshot` 与上次发布相同则跳过发送；React 对未变化的平台按钮使用 `memo`。
 - 设置页打开时隐藏当前站点并让 shell 占据整个客户区；返回时先恢复 shell 窄栏，再显示当前站点。
 - 切换稳定 2 秒后，后台 WebView2 调用 `SetMemoryUsageTargetLevel(LOW)`；切回前恢复 `NORMAL`。不销毁、不挂起页面，保留独立数据目录。旧运行时缺少接口时保持默认行为。
-- 性能数据与测量条件见 [开发进度](DEVELOPMENT.md#性能记录)。测量脚本目前不能自动拦截未达标轮次，见 [R-03](REVIEW.md#r-03)。
+- 性能数据与测量条件见 [开发进度](DEVELOPMENT.md#性能记录)。测量脚本已支持硬断言并输出结构化报告，见 [R-03](REVIEW.md#r-03)。
 
 ## 测试结构
 
@@ -89,7 +89,6 @@ flowchart LR
 
 ## 当前缺口
 
-1. 修复 [独立代码审查](REVIEW.md) 中的 R-01 至 R-04。
-2. 实现单实例与运行时目录核验，补充路径/权限测试。
-3. 由用户在官方页面完成真实登录，再填写四站验收表；验证 150% 缩放及连续 8 小时稳定性。
-4. 之后再实现第二阶段日常操作与 NSIS 安装包。
+1. 实现单实例与运行时目录核验，补充路径/权限测试。
+2. 由用户在官方页面完成真实登录，再填写四站验收表；验证 150% 缩放及连续 8 小时稳定性。
+3. 之后再实现第二阶段日常操作与 NSIS 安装包。

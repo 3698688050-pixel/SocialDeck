@@ -7,13 +7,23 @@ use webview2_com::{
 };
 use windows_core::Interface;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Signal {
     Started(u64),
     Document(u64),
     Completed(u64, bool, i32, i32),
     Gone,
+    Unresponsive,
     Blocked(String),
+}
+
+pub fn classify_process_failure(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> Option<Signal> {
+    match kind {
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+        | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => Some(Signal::Gone),
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => Some(Signal::Unresponsive),
+        _ => None,
+    }
 }
 
 // Keep COM interfaces on the UI thread. Only small value types leave the callbacks.
@@ -82,12 +92,8 @@ pub fn attach(view: &View, site: Site, instance: u64, tx: Sender<Event>) -> Resu
                         if let Some(a) = args {
                             let mut kind = Default::default();
                             a.ProcessFailedKind(&mut kind)?;
-                            if matches!(
-                                kind,
-                                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
-                                    | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
-                            ) {
-                                send(Signal::Gone);
+                            if let Some(signal) = classify_process_failure(kind) {
+                                send(signal);
                             }
                         }
                         Ok(())
@@ -161,4 +167,33 @@ pub fn visible(view: &View) -> Result<bool, ()> {
 /// Wry dispatches with_webview inline on its UI thread. Never block that thread.
 pub fn visible_now(view: &View) -> Result<bool, ()> {
     request_visibility(view)?.try_recv().map_err(|_| ())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_process_failure_kinds_to_signals() {
+        assert_eq!(
+            classify_process_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED),
+            Some(Signal::Gone)
+        );
+        assert_eq!(
+            classify_process_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED),
+            Some(Signal::Gone)
+        );
+        assert_eq!(
+            classify_process_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE),
+            Some(Signal::Unresponsive)
+        );
+        assert_eq!(
+            classify_process_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED),
+            None
+        );
+        assert_eq!(
+            classify_process_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED),
+            None
+        );
+    }
 }

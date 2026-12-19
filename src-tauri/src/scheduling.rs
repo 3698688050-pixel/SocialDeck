@@ -10,14 +10,14 @@ pub const IDLE_DELAY: Duration = Duration::from_secs(2);
 pub struct LastSite {
     persisted: Option<Site>,
     pending: Option<(Site, Instant)>,
-    failed: bool,
+    failed_site: Option<Site>,
 }
 
 impl LastSite {
     pub fn select(&mut self, site: Site, now: Instant) {
         if self.persisted == Some(site) {
             self.pending = None;
-            self.failed = false;
+            self.failed_site = None;
         } else if !self.pending.is_some_and(|(s, _)| s == site) {
             self.pending = Some((site, now + SAVE_DELAY));
         }
@@ -27,16 +27,31 @@ impl LastSite {
         self.pending.map(|(_, due)| due)
     }
     pub fn failed(&self) -> bool {
-        self.failed
+        self.failed_site.is_some()
     }
 
     pub fn flush(&mut self, write: impl FnOnce(Site) -> bool) {
         let Some((site, _)) = self.pending.take() else {
             return;
         };
-        self.failed = !write(site);
-        if !self.failed {
+        if write(site) {
             self.persisted = Some(site);
+            self.failed_site = None;
+        } else {
+            self.failed_site = Some(site);
+        }
+    }
+
+    /// On shutdown, flush either a pending selection or a previously failed write.
+    pub fn flush_on_exit(&mut self, write: impl FnOnce(Site) -> bool) {
+        let Some(site) = self.pending.take().map(|(s, _)| s).or(self.failed_site) else {
+            return;
+        };
+        if write(site) {
+            self.persisted = Some(site);
+            self.failed_site = None;
+        } else {
+            self.failed_site = Some(site);
         }
     }
 }
@@ -78,5 +93,38 @@ mod tests {
         assert_eq!(state.deadline(), Some(now + SAVE_DELAY));
         state.flush(|site| site == Site::X);
         assert!(!state.failed());
+    }
+
+    #[test]
+    fn failed_debounce_write_retries_on_normal_exit_with_real_files() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "SocialDeck-lastsite-{}-{}",
+            std::process::id(),
+            unique
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let blocker = root.join("last-site");
+        std::fs::create_dir(&blocker).unwrap();
+
+        let now = Instant::now();
+        let mut state = LastSite::default();
+        state.select(Site::Telegram, now);
+        state.flush(|site| site.save(&root).is_ok());
+        assert!(state.failed());
+        assert!(state.deadline().is_none());
+        assert_eq!(Site::restore(&root), Site::Whatsapp);
+
+        std::fs::remove_dir(&blocker).unwrap();
+        state.flush_on_exit(|site| site.save(&root).is_ok());
+        assert!(!state.failed());
+        assert_eq!(Site::restore(&root), Site::Telegram);
+
+        // Already persisted on exit: subsequent exit flush is a no-op.
+        state.flush_on_exit(|_| panic!("already persisted"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
