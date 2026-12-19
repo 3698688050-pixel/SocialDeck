@@ -1,0 +1,235 @@
+//! Instrumented builds run with a hidden host and an isolated test profile.
+//! Only the local React controls are driven. No script runs in a remote document.
+use crate::settings::{Preferences, Theme};
+use crate::{
+    manager::Manager,
+    model::{Layout, Panel, Phase, Site},
+    native, Control, Event, Host,
+};
+use std::{
+    path::PathBuf,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use tauri::{Manager as _, PhysicalSize};
+
+mod perf;
+pub use perf::mark_startup;
+
+pub fn profile_root() -> std::io::Result<PathBuf> {
+    let id = std::env::var("SOCIALDECK_TEST_ID")
+        .unwrap_or_default()
+        .parse::<u64>()
+        .expect("numeric test ID required");
+    Ok(std::env::temp_dir().join(format!("SocialDeck-smoke-{id}")))
+}
+
+type Navigation = (String, i32, i32, Option<String>);
+#[derive(Debug)]
+pub struct Report {
+    active: Option<Site>,
+    ids: [Option<u64>; 4],
+    phases: [Option<Phase>; 4],
+    details: [Option<Navigation>; 4],
+    valid: bool,
+    width: u32,
+    panel: Panel,
+    low_memory: [bool; 4],
+}
+pub fn inspect(m: &Manager) -> Report {
+    let size = m.host.inner_size().unwrap();
+    let scale = m.host.scale_factor().unwrap();
+    let layout = Layout::new(size, scale).unwrap();
+    let aligned = |view: &crate::View, rect: tauri::Rect| {
+        view.size().ok() == Some(rect.size.to_physical(scale))
+            && view.position().ok() == Some(rect.position.to_physical(scale))
+    };
+    let settings = m.panel == Panel::Settings;
+    let shell_bounds = if settings {
+        layout.full()
+    } else {
+        layout.bounds(true)
+    };
+    let valid = native::visible(&m.shell) == Ok(true)
+        && aligned(&m.shell, shell_bounds)
+        && Site::ALL.iter().all(|s| {
+            let selected = Some(*s) == m.active && !settings;
+            match &m.tabs[*s as usize] {
+                Some(t) => {
+                    native::visible(&t.view) == Ok(selected)
+                        && (!selected || aligned(&t.view, layout.bounds(false)))
+                }
+                None => !selected,
+            }
+        });
+    Report {
+        active: m.active,
+        ids: m
+            .tabs
+            .each_ref()
+            .map(|tab| tab.as_ref().map(|t| t.instance)),
+        phases: m.tabs.each_ref().map(|tab| tab.as_ref().map(|t| t.phase)),
+        details: m.tabs.each_ref().map(|tab| {
+            tab.as_ref()
+                .map(|t| (t.host.clone(), t.http, t.error, t.blocked.clone()))
+        }),
+        valid,
+        width: size.width,
+        panel: m.panel,
+        low_memory: m
+            .tabs
+            .each_ref()
+            .map(|tab| tab.as_ref().is_some_and(|t| t.low_memory)),
+    }
+}
+fn wait(c: &Control, seconds: u64, check: impl Fn(&Report) -> bool) -> Report {
+    let start = Instant::now();
+    loop {
+        let (tx, rx) = mpsc::channel();
+        c.send(Event::Inspect(tx)).unwrap();
+        let report = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("manager timeout");
+        if check(&report) && report.valid {
+            return report;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(seconds),
+            "Unexpected window state {report:?}"
+        );
+        thread::sleep(Duration::from_millis(80));
+    }
+}
+fn exercise(host: &Host, c: &Control) {
+    let restart = std::env::args().any(|s| s == "restart");
+    let initial = if restart {
+        Site::Telegram
+    } else {
+        Site::Whatsapp
+    };
+    let first = wait(c, 14, |r| r.active == Some(initial));
+    assert_eq!(first.ids.iter().flatten().count(), 1);
+    println!(
+        "PASS lazy start {initial:?}, scale {}",
+        host.scale_factor().unwrap()
+    );
+    if restart {
+        assert_eq!(
+            Preferences::load(&profile_root().unwrap()).theme,
+            Theme::Light
+        );
+        println!("PASS saved theme restored after restart");
+        return;
+    }
+    let rail = host.get_webview("shell").unwrap();
+    for site in Site::ALL.into_iter().skip(1) {
+        rail.eval(format!(
+            "document.querySelector('button.{}').click()",
+            site.label()
+        ))
+        .unwrap();
+        wait(c, 14, |r| r.active == Some(site));
+    }
+    let all = wait(c, 55, |r| {
+        r.phases
+            .iter()
+            .all(|p| !matches!(p, None | Some(Phase::Creating | Phase::Loading)))
+    });
+    println!("Official navigation {:?} {:?}", all.phases, all.details);
+    for site in Site::ALL {
+        let i = site as usize;
+        if all.phases[i] != Some(Phase::Ready) {
+            c.choose(site, true).unwrap();
+            let retry = wait(c, 60, |r| {
+                r.active == Some(site)
+                    && r.ids[i] != all.ids[i]
+                    && !matches!(r.phases[i], None | Some(Phase::Creating | Phase::Loading))
+            });
+            println!(
+                "Foreground tab retry {site:?} {:?} {:?}",
+                retry.phases[i], retry.details[i]
+            );
+        }
+    }
+    let all = wait(c, 5, |_| true);
+    let size = PhysicalSize::new(
+        (1000.0 * host.scale_factor().unwrap()) as u32,
+        (680.0 * host.scale_factor().unwrap()) as u32,
+    );
+    host.set_size(size).unwrap();
+    wait(c, 6, |r| r.width == size.width);
+    println!("PASS React buttons, host resize, controller visibility and physical bounds");
+    for i in 0..200 {
+        let site = Site::ALL[i % 4];
+        c.choose(site, false).unwrap();
+        let r = wait(c, 6, |r| r.active == Some(site));
+        assert_eq!(all.ids, r.ids);
+    }
+    println!("PASS 200 sequential switches, 4 reused instances");
+    for i in 0..201 {
+        c.choose(Site::ALL[i % 4], false).unwrap();
+    }
+    wait(c, 6, |r| r.active == Some(Site::Whatsapp));
+    c.choose(Site::X, true).unwrap();
+    let after = wait(c, 15, |r| r.active == Some(Site::X));
+    for i in 0..4 {
+        assert_eq!(all.ids[i] == after.ids[i], i != Site::X as usize);
+    }
+    let rail = host.get_webview("shell").unwrap();
+    rail.eval("document.querySelector('button.settings-button').click()")
+        .unwrap();
+    let opened = wait(c, 10, |r| r.panel == Panel::Settings);
+    assert_eq!(opened.active, Some(Site::X));
+    println!("PASS settings opens full-width and hides active site");
+    let root = profile_root().unwrap();
+    let select_light = r#"(() => {
+        if (window.__smokeSettingsRequested) return;
+        const choice = document.querySelector('input[name="theme"][value="light"]');
+        if (!choice || choice.disabled) return;
+        window.__smokeSettingsRequested = true;
+        choice.click();
+    })()"#;
+    let start = Instant::now();
+    while Preferences::load(&root).theme != Theme::Light {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "settings save did not reach disk"
+        );
+        rail.eval(select_light).unwrap();
+        thread::sleep(Duration::from_millis(120));
+    }
+    println!("PASS theme saved through React settings controls");
+    rail.eval(
+        "const waitBack = setInterval(() => {
+                const back = document.querySelector('button.settings-back');
+                if (back && !back.disabled) { clearInterval(waitBack); back.click(); }
+            }, 50)",
+    )
+    .unwrap();
+    let closed = wait(c, 10, |r| r.panel == Panel::Rail);
+    assert_eq!(closed.active, Some(Site::X));
+    assert_eq!(closed.ids, after.ids);
+    println!("PASS returning from settings restores active platform");
+    c.choose(Site::Telegram, false).unwrap();
+    wait(c, 6, |r| r.active == Some(Site::Telegram));
+    // Exit without waiting for the debounce. The parent asserts the file and the
+    // second process confirms the restored selection after normal shutdown.
+    println!("PASS burst selection, single-site recreation and immediate close");
+}
+pub fn start(host: Host, control: Control) {
+    thread::spawn(move || {
+        let success = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if std::env::var_os("SOCIALDECK_PERF").is_some() {
+                perf::exercise(&host, &control);
+            } else {
+                exercise(&host, &control);
+            }
+        }))
+        .is_ok();
+        if !success {
+            std::process::exit(1);
+        }
+        host.close().unwrap();
+    });
+}

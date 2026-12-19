@@ -1,0 +1,82 @@
+use crate::model::Site;
+use std::time::{Duration, Instant};
+
+pub const LOAD_TIMEOUT: Duration = Duration::from_secs(45);
+const SAVE_DELAY: Duration = Duration::from_millis(350);
+pub const IDLE_DELAY: Duration = Duration::from_secs(2);
+
+/// Coalesce short bursts of switches. Only acknowledge a successful rename.
+#[derive(Default)]
+pub struct LastSite {
+    persisted: Option<Site>,
+    pending: Option<(Site, Instant)>,
+    failed: bool,
+}
+
+impl LastSite {
+    pub fn select(&mut self, site: Site, now: Instant) {
+        if self.persisted == Some(site) {
+            self.pending = None;
+            self.failed = false;
+        } else if !self.pending.is_some_and(|(s, _)| s == site) {
+            self.pending = Some((site, now + SAVE_DELAY));
+        }
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.pending.map(|(_, due)| due)
+    }
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    pub fn flush(&mut self, write: impl FnOnce(Site) -> bool) {
+        let Some((site, _)) = self.pending.take() else {
+            return;
+        };
+        self.failed = !write(site);
+        if !self.failed {
+            self.persisted = Some(site);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rapid_choices_commit_only_the_last_and_skip_a_round_trip() {
+        let start = Instant::now();
+        let mut state = LastSite::default();
+        for i in 0..200 {
+            let now = start + Duration::from_millis(i * 40);
+            assert!(state.deadline().is_none_or(|due| due > now));
+            state.select(Site::ALL[i as usize % 4], now);
+        }
+        let mut writes = vec![];
+        state.flush(|s| {
+            writes.push(s);
+            true
+        });
+        assert_eq!(writes, [Site::Telegram]);
+        state.select(Site::X, start);
+        state.select(Site::Telegram, start);
+        assert!(state.deadline().is_none());
+        state.flush(|_| panic!("already persisted"));
+    }
+
+    #[test]
+    fn failed_write_can_be_retried_and_exit_can_flush_immediately() {
+        let now = Instant::now();
+        let mut state = LastSite::default();
+        state.select(Site::X, now);
+        state.flush(|_| false);
+        assert!(state.failed());
+        assert!(state.deadline().is_none());
+        state.select(Site::X, now);
+        assert_eq!(state.deadline(), Some(now + SAVE_DELAY));
+        state.flush(|site| site == Site::X);
+        assert!(!state.failed());
+    }
+}

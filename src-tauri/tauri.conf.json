@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SocialDeck",
+  "version": "0.1.0",
+  "identifier": "app.socialdeck.desktop",
+  "build": { "frontendDist": "../dist", "beforeBuildCommand": "pnpm run build" },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'",
+      "capabilities": [{"identifier":"local-shell", "webviews":["shell"], "permissions":["allow-connect", "allow-select-site", "allow-retry-site", "allow-open-settings", "allow-close-settings", "allow-get-preferences", "allow-save-preferences"]}]
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}
