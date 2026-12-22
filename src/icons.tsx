@@ -4,7 +4,7 @@ interface IconProps {
   size?: number;
 }
 
-export function BrandIcon({ size = 30 }: IconProps) {
+export function BrandIcon({ size = 24 }: IconProps) {
   return (
     <svg viewBox="0 0 32 32" width={size} height={size} fill="currentColor" aria-hidden="true">
       <path d="M3 5h26v5H3zM7 14h22v5H7zM11 23h18v5H11z" />
@@ -12,7 +12,7 @@ export function BrandIcon({ size = 30 }: IconProps) {
   );
 }
 
-function WhatsAppIcon({ size = 30 }: IconProps) {
+function WhatsAppIcon({ size = 22 }: IconProps) {
   return (
     <svg className="brand-icon whatsapp-icon" viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
       <path
@@ -27,7 +27,7 @@ function WhatsAppIcon({ size = 30 }: IconProps) {
   );
 }
 
-function XIcon({ size = 30 }: IconProps) {
+function XIcon({ size = 22 }: IconProps) {
   return (
     <svg className="brand-icon x-icon" viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
       <path
@@ -39,7 +39,7 @@ function XIcon({ size = 30 }: IconProps) {
   );
 }
 
-function InstagramIcon({ size = 30 }: IconProps) {
+function InstagramIcon({ size = 22 }: IconProps) {
   return (
     <svg className="brand-icon instagram-icon" viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
       <defs>
@@ -59,7 +59,7 @@ function InstagramIcon({ size = 30 }: IconProps) {
   );
 }
 
-function TelegramIcon({ size = 30 }: IconProps) {
+function TelegramIcon({ size = 22 }: IconProps) {
   return (
     <svg className="brand-icon telegram-icon" viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
       <circle cx="12" cy="12" r="11" fill="#27a9e7" />
@@ -71,7 +71,7 @@ function TelegramIcon({ size = 30 }: IconProps) {
   );
 }
 
-export function SiteIcon({ site, size = 30 }: IconProps & { site: SiteId }) {
+export function SiteIcon({ site, size = 22 }: IconProps & { site: SiteId }) {
   switch (site) {
     case 'whatsapp':
       return <WhatsAppIcon size={size} />;
@@ -103,7 +103,7 @@ export function RefreshIcon({ size = 14 }: IconProps) {
   );
 }
 
-export function DisconnectedIcon({ size = 24 }: IconProps) {
+export function DisconnectedIcon({ size = 20 }: IconProps) {
   return (
     <svg
       className="disconnected-icon"
@@ -123,7 +123,7 @@ export function DisconnectedIcon({ size = 24 }: IconProps) {
   );
 }
 
-export function GearIcon({ size = 18 }: IconProps) {
+export function GearIcon({ size = 16 }: IconProps) {
   return (
     <svg
       className="settings-icon"
@@ -143,7 +143,7 @@ export function GearIcon({ size = 18 }: IconProps) {
   );
 }
 
-export function ArrowLeftIcon({ size = 17 }: IconProps) {
+export function ArrowLeftIcon({ size = 16 }: IconProps) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -161,7 +161,7 @@ export function ArrowLeftIcon({ size = 17 }: IconProps) {
   );
 }
 
-export function WorkspaceIcon({ size = 18 }: IconProps) {
+export function WorkspaceIcon({ size = 16 }: IconProps) {
   return (
     <svg
       className="workspace-icon"
@@ -237,7 +237,7 @@ export function CheckIcon({ size = 14 }: IconProps) {
   );
 }
 
-export function SnippetsIcon({ size = 18 }: IconProps) {
+export function SnippetsIcon({ size = 16 }: IconProps) {
   return (
     <svg
       className="snippets-icon"
@@ -257,7 +257,7 @@ export function SnippetsIcon({ size = 18 }: IconProps) {
   );
 }
 
-export function MailIcon({ size = 26 }: IconProps) {
+export function MailIcon({ size = 22 }: IconProps) {
   return (
     <svg
       className="brand-icon mail-icon"
@@ -277,7 +277,7 @@ export function MailIcon({ size = 26 }: IconProps) {
   );
 }
 
-export function BellIcon({ size = 18 }: IconProps) {
+export function BellIcon({ size = 16 }: IconProps) {
   return (
     <svg
       className="notifications-icon"

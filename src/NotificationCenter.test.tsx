@@ -175,7 +175,12 @@ test('requires confirmation for single/batch mail delete & move, filters out soc
   expect(screen.getByRole('dialog')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '取消' }));
 
-  // Single move accepts custom target folder inside confirmation dialog
+  // Single move focuses target folder input inside confirmation dialog and supports Escape
+  fireEvent.click(screen.getByRole('button', { name: '移动' }));
+  const folderInput = screen.getByLabelText('目标文件夹');
+  expect(folderInput).toHaveFocus();
+  fireEvent.keyDown(folderInput, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '移动' }));
   fireEvent.change(screen.getByLabelText('目标文件夹'), { target: { value: 'Projects' } });
   fireEvent.click(screen.getByRole('button', { name: '确认执行' }));

@@ -1,4 +1,4 @@
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { MemorySettings, type MemoryAction } from './MemorySettings';
 import { NotificationSettings } from './NotificationSettings';
 import { SoundSettings } from './SoundSettings';
@@ -103,6 +103,14 @@ export function SettingsPage({
   onRetryLoad,
 }: SettingsPageProps) {
   const controlsDisabled = loading || saving || closing || loadFailed || Boolean(prompt);
+  const promptTriggerRef = useRef<HTMLElement | null>(null);
+  const promptWasOpenRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const isOpen = Boolean(prompt);
+    !isOpen && promptWasOpenRef.current && promptTriggerRef.current?.isConnected && promptTriggerRef.current.focus();
+    promptWasOpenRef.current = isOpen;
+  }, [prompt]);
   const statusTone = loading || saving ? 'idle' : notice.tone;
   const statusText = loading
     ? t('settings.loading')
@@ -125,7 +133,14 @@ export function SettingsPage({
   }, [prompt, saving, onDismissPrompt]);
 
   return (
-    <main className="settings-page" aria-labelledby="settings-title">
+    <main
+      className="settings-page"
+      aria-labelledby="settings-title"
+      onFocusCapture={(event) => {
+        const target = event.target;
+        target instanceof HTMLElement && !target.closest('[role="dialog"]') && (promptTriggerRef.current = target);
+      }}
+    >
       <div className="settings-container">
         <header className="settings-header">
           <div className="settings-heading">

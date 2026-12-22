@@ -112,6 +112,7 @@ const PlatformButton = memo(function PlatformButton({ id, selected, disabled, on
   return (
     <button type="button" className={`site-button ${id}`} aria-pressed={selected}
       title={`${SITE_NAMES[id]} · Ctrl+${SITE_ORDER.indexOf(id) + 1}`}
+      aria-keyshortcuts={`Control+${SITE_ORDER.indexOf(id) + 1}`}
       disabled={disabled} onClick={() => onRequest(id)}>
       <SiteIcon site={id} />
       <span className="site-name">{SITE_NAMES[id]}</span>
@@ -203,6 +204,7 @@ function Rail({
           className="site-button mail"
           aria-pressed={mailOpen}
           title={`${t('rail.mail')} · Ctrl+5`}
+          aria-keyshortcuts="Control+5"
           disabled={error || !state || busy}
           onClick={onToggleMail}
         >
@@ -374,6 +376,19 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.lang = localeTag(ui);
+    const media =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: light)')
+        : null;
+    const syncResolvedTheme = () => {
+      const resolved = theme === 'system' ? (media?.matches ? 'light' : 'dark') : theme;
+      document.documentElement.dataset.resolvedTheme = resolved;
+    };
+    syncResolvedTheme();
+    media?.addEventListener?.('change', syncResolvedTheme);
+    return () => {
+      media?.removeEventListener?.('change', syncResolvedTheme);
+    };
   }, [theme, ui]);
 
   useEffect(() => {

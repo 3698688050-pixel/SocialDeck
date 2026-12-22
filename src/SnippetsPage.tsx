@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { AppBridge } from './bridge';
 import type { Snippet, SnippetAction, SnippetState, WorkspaceId } from './model';
@@ -231,6 +231,14 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
   const [notice, setNotice] = useState<Notice>({ tone: 'idle' });
   const [copiedId, setCopiedId] = useState<string>();
   const [dialog, setDialog] = useState<Dialog>();
+  const dialogTriggerRef = useRef<HTMLElement | null>(null);
+  const dialogWasOpenRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const isOpen = Boolean(dialog);
+    !isOpen && dialogWasOpenRef.current && dialogTriggerRef.current?.isConnected && dialogTriggerRef.current.focus();
+    dialogWasOpenRef.current = isOpen;
+  }, [dialog]);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [fieldError, setFieldError] = useState<Key>();
@@ -294,6 +302,7 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
 
   function openCreate() {
     if (busy || loading || loadError) return;
+    dialogTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setTitle('');
     setContent('');
     setFieldError(undefined);
@@ -303,6 +312,7 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
 
   function openEdit(snippet: Snippet) {
     if (busy) return;
+    dialogTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setTitle(snippet.title);
     setContent(snippet.content);
     setFieldError(undefined);
@@ -312,6 +322,7 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
 
   function openDelete(snippet: Snippet) {
     if (busy) return;
+    dialogTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setFieldError(undefined);
     setDialogError(undefined);
     setDialog({ kind: 'delete', snippet });
@@ -451,6 +462,9 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
                 aria-label={tr('searchLabel')}
                 disabled={loading || loadError || busy || closing}
                 onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  event.key === 'Escape' && query && !dialog && (event.preventDefault(), setQuery(''));
+                }}
               />
               {query && (
                 <button

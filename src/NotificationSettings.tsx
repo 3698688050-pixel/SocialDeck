@@ -161,10 +161,16 @@ function Editor({ workspace, bridge, ui, disabled, onOpenSite, onOpenNotificatio
       </p>
     ))}
     {confirmConflict && (
-      <div role="dialog" aria-label={t('resetConflict')}>
+      <div
+        role="dialog"
+        aria-label={t('resetConflict')}
+        onKeyDown={(event) => {
+          event.key === 'Escape' && (event.preventDefault(), setConfirmConflict(null));
+        }}
+      >
         <p>{t('confirmReset')}</p>
         <button type="button" onClick={() => { const id = confirmConflict; setConfirmConflict(null); void run({ kind: 'resolveConflict', accountId: id, folder: 'INBOX', confirmed: true }); }}>{t('confirm')}</button>
-        <button type="button" onClick={() => setConfirmConflict(null)}>{t('cancel')}</button>
+        <button type="button" autoFocus onClick={() => setConfirmConflict(null)}>{t('cancel')}</button>
       </div>
     )}
     {accounts && <MailAccountsPage workspaceId={workspace} ui={ui} bridge={bridge} onClose={() => setAccounts(false)} />}

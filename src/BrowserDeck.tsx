@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent } from 'react';
+import { useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { ArrowLeftIcon, ChevronDownIcon, RefreshIcon } from './icons';
 import { makeTranslator, type ResolvedUi } from './i18n';
 import { SITE_NAMES, SITE_ORDER, type DeckState, type DeckAction, type SiteId } from './model';
@@ -99,7 +99,11 @@ function Divider({ deck, ui, busy, onAction }: Props) {
         }}
       />
       {preview !== null && (
-        <span className="deck-preview" aria-hidden="true" style={{ left: leftWidth(preview) }}>
+        <span
+          className="deck-preview"
+          aria-hidden="true"
+          style={{ '--deck-preview-left': leftWidth(preview) } as CSSProperties}
+        >
           <span>{preview}%</span>
         </span>
       )}
@@ -169,8 +173,13 @@ export function BrowserDeck({ deck, ui, busy, onAction }: Props) {
   );
 
   return (
-    <section className="browser-deck" aria-label={text.toolbar} aria-busy={busy}
-      style={{ gridTemplateColumns: divided ? `${leftWidth(deck.ratio)} ${gap}px 1fr` : split ? '1fr 10px 1fr' : '1fr' }}>
+    <section
+      className="browser-deck"
+      data-layout={divided ? 'divided' : split ? 'split' : 'single'}
+      aria-label={text.toolbar}
+      aria-busy={busy}
+      style={{ '--deck-left-width': leftWidth(deck.ratio) } as CSSProperties}
+    >
       {deck.panes.map((pane, index) => {
         const side = index === 0 ? 'left' : 'right';
         const focused = pane === active;

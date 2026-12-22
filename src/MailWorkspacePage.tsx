@@ -1027,6 +1027,9 @@ export function MailWorkspacePage({
                   <div
                     className="mail-ws-banner"
                     role="dialog"
+                    onKeyDown={(event) => {
+                      event.key === 'Escape' && (event.preventDefault(), setConfirmAction(null));
+                    }}
                     aria-label={
                       confirmAction.action === 'deleteMessages'
                         ? c.confirmDelete
@@ -1063,6 +1066,7 @@ export function MailWorkspacePage({
                     <button
                       type="button"
                       className="mail-ws-btn"
+                      autoFocus
                       onClick={() => setConfirmAction(null)}
                     >
                       {c.cancel}

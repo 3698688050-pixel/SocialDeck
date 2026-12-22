@@ -774,15 +774,23 @@ export function MailAccountsPage({ bridge, workspaceId, ui, onClose, standardOnl
       </div>
 
       {pendingDelete && (
-        <div role="dialog" aria-label={c.confirmDeleteTitle}>
+        <div
+          role="dialog"
+          aria-label={c.confirmDeleteTitle}
+          onKeyDown={(event) => {
+            event.key === 'Escape' && !busy && (event.preventDefault(), setPendingDelete(null));
+          }}
+        >
           <h3>{c.confirmDeleteTitle}</h3>
           <p>{c.confirmDeleteBody}</p>
-          <button type="button" onClick={() => void handleConfirmDelete()} disabled={busy}>
-            {c.confirmDeleteBtn}
-          </button>
-          <button type="button" onClick={() => setPendingDelete(null)} disabled={busy}>
-            {c.cancel}
-          </button>
+          <div className="dialog-actions">
+            <button type="button" className="dialog-button danger" onClick={() => void handleConfirmDelete()} disabled={busy}>
+              {c.confirmDeleteBtn}
+            </button>
+            <button type="button" autoFocus className="dialog-button secondary" onClick={() => setPendingDelete(null)} disabled={busy}>
+              {c.cancel}
+            </button>
+          </div>
         </div>
       )}
     </section>

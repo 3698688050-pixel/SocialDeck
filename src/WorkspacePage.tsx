@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type {
   Workspace,
@@ -59,6 +59,14 @@ export function WorkspacePage({
   onRetryLoad,
 }: WorkspacePageProps) {
   const [dialog, setDialog] = useState<Dialog>();
+  const dialogTriggerRef = useRef<HTMLElement | null>(null);
+  const dialogWasOpenRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const isOpen = Boolean(dialog);
+    !isOpen && dialogWasOpenRef.current && dialogTriggerRef.current?.isConnected && dialogTriggerRef.current.focus();
+    dialogWasOpenRef.current = isOpen;
+  }, [dialog]);
   const [name, setName] = useState('');
   const [fieldError, setFieldError] = useState<MessageKey>();
   const [actionError, setActionError] = useState<MessageKey>();
@@ -71,6 +79,7 @@ export function WorkspacePage({
   );
 
   function updateDialog(next: Dialog | undefined) {
+    !dialog && next && (dialogTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setDialog(next);
     onModalChange(Boolean(next));
   }

@@ -2,7 +2,7 @@
 
 SocialDeck 是面向 Windows x64 的桌面原型：在一个窗口里切换 WhatsApp、X、Instagram 和 Telegram，网页继续使用各平台官方页面和官方登录流程。
 
-> **当前状态：1.52 累积测试版，待人工验收。** 在 1.5（工作空间、语言偏好、分栏、导航、本地话术与内存管理）与 1.51（通知中心、自定义提示音、邮箱基础架构）基础上，1.52 实现了左侧栏邮箱入口、内嵌隔离网页邮箱、邮箱工作区（文件夹列表、按需读信、HTML 净化与远程图片拦截）、多服务商预设识别、OAuth 2.0 外部浏览器授权、访问令牌与本地桥接（证书指纹锁定），并完成第 06 轮 18 项审查问题修复。包版本保持 `0.1.0`，未公开发布。详见 [1.52 验收记录](docs/ACCEPTANCE-v1.52.md)、[1.52 审查报告](docs/REVIEW-v1.52.md)、[1.52 支持矩阵](docs/SUPPORT-MATRIX-v1.52.md) 与 [升级回退说明](docs/UPGRADE-ROLLBACK.md)。
+> **当前状态：v1.53-ui（Linear 风格 UI 升级版，已构建最新版便携 `SocialDeck.exe`）。** 在 1.52 累积测试版（左侧栏邮箱入口、内嵌隔离网页邮箱、邮箱工作区、多服务商预设识别、OAuth 2.0、本地桥接与通知中心）基础上，v1.53-ui 完成了阶段 0–7 的 Linear 风格高密度工作台 UI 升级、亮/深双主题 token 统一、交互与键盘焦点修复，以及阶段 7 最终自动化验收。包版本保持 `0.1.0`。详见 [Linear UI 升级计划与验收](docs/UI-UPGRADE-LINEAR-PLAN.md)、[1.52 验收记录](docs/ACCEPTANCE-v1.52.md)、[1.52 审查报告](docs/REVIEW-v1.52.md)、[1.52 支持矩阵](docs/SUPPORT-MATRIX-v1.52.md) 与 [升级回退说明](docs/UPGRADE-ROLLBACK.md)。
 
 ## 内存占用过高时
 
@@ -51,7 +51,7 @@ SocialDeck 是面向 Windows x64 的桌面原型：在一个窗口里切换 What
 ```powershell
 pnpm install --frozen-lockfile
 pnpm run build                 # TypeScript 检查 + Vite 生产构建
-pnpm run test:ui               # Vitest / Testing Library（11 文件 60 项）
+pnpm run test:ui               # Vitest / Testing Library（11 文件 62 项）
 pnpm run test:rust             # Rust 单元测试（默认 89 项 / smoke 91 项）
 python tests/mail_migration.py -v  # SQLite 001→004 迁移与回滚测试（5 项）
 pnpm run test:window           # 真实 WebView2，隔离临时根（6 项）
@@ -65,6 +65,7 @@ pnpm run bundle:nsis           # 构建 NSIS 安装包（@tauri-apps/cli 2.12.6�
 
 更多说明：
 
+- [Linear UI 升级计划与阶段 7 验收（v1.53-ui）](docs/UI-UPGRADE-LINEAR-PLAN.md)
 - [1.52 验收记录](docs/ACCEPTANCE-v1.52.md)
 - [1.52 独立审查与修复](docs/REVIEW-v1.52.md)
 - [1.52 支持矩阵](docs/SUPPORT-MATRIX-v1.52.md)

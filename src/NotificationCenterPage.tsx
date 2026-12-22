@@ -636,7 +636,14 @@ export function NotificationCenterPage({
       )}
 
       {pendingConflictAccount && onResolveConflict && (
-        <div role="dialog" className="nc-dialog" aria-label={c.resolveConflict}>
+        <div
+          role="dialog"
+          className="nc-dialog"
+          aria-label={c.resolveConflict}
+          onKeyDown={(event) => {
+            event.key === 'Escape' && (event.preventDefault(), setPendingConflictAccount(null));
+          }}
+        >
           <p>{c.confirmConflictPrompt}</p>
           <div className="nc-dialog-actions">
             <button
@@ -648,7 +655,7 @@ export function NotificationCenterPage({
             >
               {c.confirm}
             </button>
-            <button type="button" onClick={() => setPendingConflictAccount(null)}>
+            <button type="button" autoFocus onClick={() => setPendingConflictAccount(null)}>
               {c.cancel}
             </button>
           </div>
@@ -802,13 +809,21 @@ export function NotificationCenterPage({
       )}
 
       {pendingMail && (
-        <div role="dialog" className="nc-dialog" aria-label={c.confirm}>
+        <div
+          role="dialog"
+          className="nc-dialog"
+          aria-label={c.confirm}
+          onKeyDown={(event) => {
+            event.key === 'Escape' && (event.preventDefault(), setPendingMail(null));
+          }}
+        >
           <p>{confirmPromptText}</p>
           {pendingMail.action === 'moveMessages' && (
             <label className="nc-target-folder">
               {c.targetFolderLabel}
               <input
                 type="text"
+                autoFocus={pendingMail.action === 'moveMessages'}
                 value={targetFolder}
                 onChange={(e) => setTargetFolder(e.target.value)}
                 placeholder="Archive"
@@ -823,7 +838,7 @@ export function NotificationCenterPage({
             >
               {c.confirm}
             </button>
-            <button type="button" onClick={() => setPendingMail(null)}>
+            <button type="button" autoFocus={pendingMail.action !== 'moveMessages'} onClick={() => setPendingMail(null)}>
               {c.cancel}
             </button>
           </div>
