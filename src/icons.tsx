@@ -6,8 +6,19 @@ interface IconProps {
 
 export function BrandIcon({ size = 24 }: IconProps) {
   return (
-    <svg viewBox="0 0 32 32" width={size} height={size} fill="currentColor" aria-hidden="true">
-      <path d="M3 5h26v5H3zM7 14h22v5H7zM11 23h18v5H11z" />
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M6 3h6a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H7l-4 3V6a3 3 0 0 1 3-3Z" />
+      <path d="M15 9h3a3 3 0 0 1 3 3v9l-4-3h-5a3 3 0 0 1-3-3v-1" />
     </svg>
   );
 }
