@@ -7,6 +7,27 @@ use webview2_com::{
 };
 use windows_core::Interface;
 
+/// Tauri supplies ICON_SMALL. Give the taskbar its own large icon from the same EXE.
+pub fn set_taskbar_icon(window: &crate::Host) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, LoadIconW, SendMessageW, GWLP_HINSTANCE, ICON_BIG, WM_SETICON,
+    };
+    let Ok(hwnd) = window.hwnd() else { return };
+    // SAFETY: the window belongs to this executable. LoadIconW returns a shared icon
+    // that remains valid for the lifetime of the process and must not be destroyed.
+    unsafe {
+        let module = GetWindowLongPtrW(hwnd.0, GWLP_HINSTANCE) as *mut std::ffi::c_void;
+        if module.is_null() {
+            return;
+        }
+        let id = tauri::utils::platform::WINDOWS_APP_ICON_RESOURCE_ID;
+        let icon = LoadIconW(module, id as *const u16);
+        if !icon.is_null() {
+            SendMessageW(hwnd.0, WM_SETICON, ICON_BIG as usize, icon as isize);
+        }
+    }
+}
+
 pub fn verified(view: &View, expected: crate::storage::Identity, inline: bool) -> bool {
     let (tx, rx) = mpsc::channel();
     if view

@@ -1,4 +1,6 @@
 fn main() {
+    // The Windows icon is linked by the resource compiler, outside Rust's dependency graph.
+    println!("cargo:rerun-if-changed=icons/icon.ico");
     let manifest = tauri_build::AppManifest::new().commands(&[
         "connect",
         "select_site",

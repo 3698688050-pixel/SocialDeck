@@ -475,6 +475,7 @@ pub fn run() {
                 .center()
                 .visible(false)
                 .build()?;
+            native::set_taskbar_icon(&host);
             let bounds = Layout::new(host.inner_size()?, host.scale_factor()?)
                 .ok_or("invalid size")?
                 .full();

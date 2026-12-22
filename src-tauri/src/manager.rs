@@ -688,6 +688,7 @@ impl Manager {
             .center()
             .build()
             .map_err(|_| "webmail_window_failed")?;
+        native::set_taskbar_icon(&win);
         let size = win.inner_size().map_err(|_| "webmail_window_failed")?;
         let allowed_origin = url.origin();
         let view_label = format!("{label}-view");

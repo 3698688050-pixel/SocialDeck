@@ -553,7 +553,32 @@ fn restart(host: &Host, c: &Control, rail: &crate::View) {
     println!("PASS real restart isolates personal zh-TW override from work inheriting en-US");
 }
 
+fn verify_window_icons(host: &Host) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, LoadIconW, SendMessageW, GWLP_HINSTANCE, ICON_BIG, ICON_SMALL,
+        WM_GETICON,
+    };
+    let hwnd = host.hwnd().unwrap().0;
+    // SAFETY: the hidden test host is alive. LoadIconW returns a shared resource handle.
+    unsafe {
+        let module = GetWindowLongPtrW(hwnd, GWLP_HINSTANCE) as *mut std::ffi::c_void;
+        assert!(!module.is_null());
+        let id = tauri::utils::platform::WINDOWS_APP_ICON_RESOURCE_ID;
+        let expected = LoadIconW(module, id as *const u16);
+        assert!(!expected.is_null(), "missing executable icon");
+        let small = SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0);
+        let big = SendMessageW(hwnd, WM_GETICON, ICON_BIG as usize, 0);
+        assert_ne!(small, 0, "missing title bar icon");
+        assert_eq!(
+            big, expected as isize,
+            "taskbar must use the executable icon"
+        );
+    }
+    println!("PASS title bar icon set and taskbar icon matches the executable");
+}
+
 pub(super) fn exercise(host: &Host, c: &Control) {
+    verify_window_icons(host);
     let rail = host.get_webview("shell").expect("shell webview");
     if std::env::args().any(|a| a == "ui03-restart") {
         restart(host, c, &rail);
