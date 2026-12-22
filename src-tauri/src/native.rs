@@ -7,6 +7,17 @@ use webview2_com::{
 };
 use windows_core::Interface;
 
+/// Match the app's shortcuts and notifications before any top-level windows exist.
+pub fn set_shell_identity(identifier: &str) {
+    use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    let id: Vec<u16> = identifier.encode_utf16().chain([0]).collect();
+    // SAFETY: the null-terminated identifier is valid for the duration of this call.
+    let hr = unsafe { SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
+    if hr < 0 {
+        eprintln!("Windows could not set the app identity ({hr:#x})");
+    }
+}
+
 /// Tauri supplies ICON_SMALL. Give the taskbar its own large icon from the same EXE.
 pub fn set_taskbar_icon(window: &crate::Host) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{

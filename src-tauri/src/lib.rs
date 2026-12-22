@@ -419,6 +419,8 @@ fn startup_error(message: &str) -> ! {
 }
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    native::set_shell_identity(&context.config().identifier);
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             connect,
@@ -537,7 +539,7 @@ pub fn run() {
                 })?;
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("SocialDeck setup");
 }
 

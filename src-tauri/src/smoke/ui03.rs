@@ -554,10 +554,18 @@ fn restart(host: &Host, c: &Control, rail: &crate::View) {
 }
 
 fn verify_window_icons(host: &Host) {
+    use windows_sys::Win32::UI::Shell::GetCurrentProcessExplicitAppUserModelID;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, LoadIconW, SendMessageW, GWLP_HINSTANCE, ICON_BIG, ICON_SMALL,
         WM_GETICON,
     };
+    let mut id = std::ptr::null_mut();
+    // SAFETY: the shell allocates the returned UTF-16 string with CoTaskMemAlloc.
+    let hr = unsafe { GetCurrentProcessExplicitAppUserModelID(&mut id) };
+    assert!(hr >= 0 && !id.is_null(), "missing Windows application ID");
+    let actual = webview2_com::take_pwstr(windows_core::PWSTR(id));
+    assert_eq!(actual, host.app_handle().config().identifier);
+    println!("PASS Windows app identity matches the shortcut ID {actual}");
     let hwnd = host.hwnd().unwrap().0;
     // SAFETY: the hidden test host is alive. LoadIconW returns a shared resource handle.
     unsafe {
