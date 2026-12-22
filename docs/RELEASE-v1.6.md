@@ -17,7 +17,7 @@
 - 新增启动阶段 perf 埋点：`preflight_done_ms`、`shell_ready_ms`、`first_site_*`、`split_peer_ready_ms`、`deferred_init_ms`。
 
 ### 网页过渡
-- 原生透明覆盖层（`transition.rs`）与 `liquid-glass`、`native-overlay`、`shell-backdrop`、`off` 四种模式。
+- 原生透明覆盖层（`transition.rs`）与 `liquid-glass`、`native-overlay`、`shell-backdrop`、`off` 四种模式；正式版默认 `liquid-glass`（smoke 测试默认不启用）。
 - 侧栏胶囊/顶栏液态玻璃视觉，复用 `rail.css` 既有 token。
 - 遵守 `prefers-reduced-motion` 与 Windows 透明效果/客户端动画设置。
 

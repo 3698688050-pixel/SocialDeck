@@ -50,8 +50,13 @@ impl Mode {
     }
 
     pub fn current() -> Self {
-        let setting = std::env::var("SOCIALDECK_GLASS_TRANSITION")
-            .unwrap_or_else(|_| "native-overlay".into());
+        let default = if cfg!(feature = "smoke") {
+            "native-overlay"
+        } else {
+            "liquid-glass"
+        };
+        let setting =
+            std::env::var("SOCIALDECK_GLASS_TRANSITION").unwrap_or_else(|_| default.into());
         if setting == "liquid-glass" {
             return Self::LiquidGlass;
         }
