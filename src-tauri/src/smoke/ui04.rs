@@ -19,6 +19,12 @@ pub(super) fn set_split_select(rail: &crate::View, value: &str) {
 }
 
 fn send_key(rail: &crate::View, selector: Option<&str>, key: &str, opts: &str) {
+    wait_until(
+        rail,
+        8,
+        "previous toolbar command completed",
+        "document.querySelector('.browser-deck')?.getAttribute('aria-busy') === 'false'",
+    );
     let target = selector
         .map(|s| format!("document.querySelector({})", string(s)))
         .unwrap_or_else(|| "window".into());
@@ -215,7 +221,16 @@ fn first_launch(host: &Host, c: &Control, rail: &crate::View) {
     );
     click_selector(rail, "toolbar forward", "[data-deck='forward']");
     await_title(&x_view, "zh-CN:next");
+    // The title is identical before and after reload. Verify a new document
+    // before requesting Home so the two commands cannot race each other.
+    assert_eq!(perf::query(&x_view, "window.__beforeReload = true"), "true");
     click_selector(rail, "toolbar reload", "[data-deck='reload']");
+    wait_until(
+        &x_view,
+        10,
+        "toolbar reload replaced document",
+        "!window.__beforeReload && document.readyState === 'complete'",
+    );
     await_title(&x_view, "zh-CN:next");
     click_selector(rail, "toolbar home", "[data-deck='home']");
     await_title(&x_view, "zh-CN");
@@ -228,7 +243,14 @@ fn first_launch(host: &Host, c: &Control, rail: &crate::View) {
     await_title(&x_view, "zh-CN");
     send_key(rail, None, "ArrowRight", "altKey: true");
     await_title(&x_view, "zh-CN:next");
+    assert_eq!(perf::query(&x_view, "window.__beforeReload = true"), "true");
     send_key(rail, None, "r", "ctrlKey: true");
+    wait_until(
+        &x_view,
+        10,
+        "Ctrl+R replaced document",
+        "!window.__beforeReload && document.readyState === 'complete'",
+    );
     await_title(&x_view, "zh-CN:next");
     send_key(rail, None, "Home", "altKey: true");
     await_title(&x_view, "zh-CN");

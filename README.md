@@ -2,17 +2,17 @@
 
 SocialDeck 是面向 Windows x64 的桌面原型：在一个窗口里切换 WhatsApp、X、Instagram 和 Telegram，网页继续使用各平台官方页面和官方登录流程。
 
-> **当前状态：v1.6 预览版（基于 v1.53 / 9a13be8）。** 新增启动链路优化（首站延后到 `bridge.connect`、分屏副站异步恢复、通知邮件索引延后初始化、前端按需懒加载）、液态玻璃过渡原型（原生透明覆盖层）、Gmail 主入口实验模式（`SOCIALDECK_MAIL_ENTRY_MODE=gmail-primary`）、以及极限性能实验开关。**预览版尚有待人工验收项与已知性能毛刺，不能视为正式发布版。** 详见 [v1.6 发布说明](docs/RELEASE-v1.6.md) 与 [极限性能进展](docs/EXTREME-PERF-PROGRESS-v1.6.md)。上一稳定基线为 v1.53-ui，详见 [Linear UI 升级计划与验收](docs/UI-UPGRADE-LINEAR-PLAN.md)。
+> **[下载 SocialDeck v1.61](https://github.com/3698688050-pixel/SocialDeck/releases/tag/v1.61)** · 2026-12-22。本版优化 Gmail 和切站时的内存管理，改进邮件索引和账户加载逻辑，新增节省内存及后台驻留启动脚本。详见 [v1.61 发布说明](docs/RELEASE-v1.61.md)。
 
-### v1.6 可选开关与回退
+### v1.61 可选开关与回退
 
 | 开关 | 值 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `SOCIALDECK_GLASS_TRANSITION` | `liquid-glass` / `native-overlay` / `shell-backdrop` / `off` | 正式版 `liquid-glass`；smoke 测试按系统设置 | 液态玻璃/原生覆盖层/仅 shell 底衬/关闭；任何一项异常可单独回退 |
 | `SOCIALDECK_MAIL_ENTRY_MODE` | `gmail-primary` / `workspace` | 正式版 `gmail-primary`；smoke 测试 `workspace` | 左侧第 5 入口为 Gmail 内置网页登录（受控 Google 登录域白名单）；可设 `workspace` 回退旧多账号邮箱 |
-| `SOCIALDECK_ENV_MODE` | `isolated`（当前唯一稳定模式） | `isolated` | shared WebView2 Environment 未实现，见极限性能进展文档 |
+| `SOCIALDECK_ENV_MODE` | `isolated` / `shared` | `isolated` | 共享环境仍属实验功能，初始化失败时移除此变量 |
 | `SOCIALDECK_SUSPEND_HIDDEN` | `1` | 关闭 | 启用 `ICoreWebView2_3::TrySuspend` 隐藏页挂起（实测暂无可见内存收益） |
-| `SOCIALDECK_JS_OPTIMIZE_SIZE` | `0` | 开启 | 设为 `0` 去掉 `--js-flags=--optimize-for-size`（A/B 开关） |
+| `SOCIALDECK_JS_OPTIMIZE_SIZE` | `0` / `1` | 按页面选择 | `0` 关闭体积优化，`1` 开启 |
 | `SOCIALDECK_TRAY` | `1` | 关闭 | 关闭窗口时隐藏到后台，再次启动唤醒（无托盘图标） |
 
 ## 内存占用过高时
@@ -21,16 +21,12 @@ SocialDeck 是面向 Windows x64 的桌面原型：在一个窗口里切换 What
 
 关闭网页会停止该页实时消息，可能中断上传或丢失草稿。请先保存编辑内容。详见 [使用与测试说明](docs/MEMORY.md)。
 
-## 本轮交付物（开发机工作区）
+## Windows x64 便携版
 
-- `.build/v15-memory/SocialDeck.exe` — 便携版
-- `.build/v15-memory/SocialDeck_0.1.0_x64-setup.exe` — 当前用户 NSIS 安装包
-- `.build/v15-memory/SocialDeck-v1.5-memory-source.zip` — 精简源码包
-- `.build/v15-07/SocialDeck.exe` — 上一测试版，可用于程序回退
-- `.build/SocialDeck-before-07.exe` — 升级前的 v0.1.0 修复版，用作回退副本
-- 这些 `.build/` 交付物不入 Git、不随源码包；解压源码后需要自行安装依赖并构建。
+下载 `SocialDeck-v1.61-win-x64.zip`，退出旧程序并解压，运行 `SocialDeck.exe`。需要 Windows 10/11 和 Edge WebView2 Runtime。程序未签名。
 
-系统要求：Windows 10/11 x64、Microsoft Edge WebView2 Runtime（Windows 11 通常已自带）。程序未签名，Windows 可能显示 SmartScreen 提示。安装包默认装到 `%LOCALAPPDATA%\SocialDeck`；卸载确认页的「Delete app data」默认不勾选，**默认卸载保留用户数据**。
+- `SocialDeck-Compact.cmd` 经确认后允许关闭闲置 10 秒的布局外社交页，可能中断上传和消息接收。
+- `SocialDeck-Fast.cmd` 启用后台驻留和液态玻璃，关闭 JavaScript 体积优化。再次启动可唤醒窗口。
 
 ## 已实现（1.52 累积）
 

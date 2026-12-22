@@ -10,6 +10,71 @@ use tauri::Manager;
 
 const SWITCH_THRESHOLD_MS: f64 = 200.0;
 
+// Exercise the real manager and WebView controllers against isolated loopback documents.
+pub(super) fn gmail(c: &Control) {
+    use crate::Event;
+    assert!(super::local_url(Site::X).is_some());
+    for site in Site::ALL {
+        if site != Site::Whatsapp {
+            c.choose(site, false).unwrap();
+        }
+        wait(c, 30, |r| {
+            r.active == Some(site) && r.phases[site as usize] == Some(Phase::Ready)
+        });
+    }
+    let switch = |open| {
+        let (tx, rx) = mpsc::channel();
+        let start = Instant::now();
+        c.send(if open {
+            Event::OpenMail(tx)
+        } else {
+            Event::CloseMail(tx)
+        })
+        .unwrap();
+        rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+        start.elapsed().as_secs_f64() * 1000.0
+    };
+    let visible = |r: &super::Report| {
+        r.embedded_webmail.as_ref().is_some_and(|(_, v)| *v) && r.mail_ready.is_some()
+    };
+    println!("MAIL cold_ms={:.3}", switch(true));
+    let id = wait(c, 15, visible).mail_ready;
+    let compact = std::env::var("SOCIALDECK_COMPACT").as_deref() == Ok("1");
+    for _ in 0..20 {
+        switch(false);
+        wait(c, 5, |r| {
+            r.panel == super::Panel::Rail && r.mail_ready == id
+        });
+        thread::sleep(Duration::from_millis(100));
+        println!("MAIL warm_ms={:.3}", switch(true));
+        assert_eq!(wait(c, 5, visible).mail_ready, id);
+        thread::sleep(Duration::from_millis(100));
+    }
+    for panel in ["gmail", "rail"] {
+        if panel == "rail" {
+            switch(false);
+        }
+        println!("MAIL idle={panel}");
+        std::io::stdout().flush().unwrap();
+        thread::sleep(Duration::from_secs(23));
+        let state = wait(c, 5, |r| r.mail_ready == id);
+        assert_eq!(
+            state.ids.iter().flatten().count(),
+            if compact { 1 } else { 4 }
+        );
+        assert!(state.ids[Site::Telegram as usize].is_some());
+        println!("MAIL {panel}_tabs={}", state.ids.iter().flatten().count());
+    }
+    println!("MAIL resume_ms={:.3}", switch(true));
+    assert_eq!(wait(c, 5, visible).mail_ready, id);
+    switch(false);
+    c.choose(Site::Whatsapp, false).unwrap();
+    wait(c, 30, |r| {
+        r.active == Some(Site::Whatsapp) && r.phases[Site::Whatsapp as usize] == Some(Phase::Ready)
+    });
+    println!("MAIL restored=1");
+}
+
 pub(super) fn validate_loaded(phases: &[Option<Phase>; 4]) -> Result<(), String> {
     if phases.iter().all(|phase| *phase == Some(Phase::Ready)) {
         Ok(())

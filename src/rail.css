@@ -369,18 +369,19 @@ a:focus-visible {
 
   .app-frame[data-glass='liquid-glass'] .rail-capsule {
     transition:
-      transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
-      box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1);
-    border-color: rgba(255, 255, 255, 0.16);
+      transform 460ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 420ms cubic-bezier(0.22, 1, 0.36, 1);
+    border-color: rgba(255, 255, 255, 0.11);
     background:
-      radial-gradient(120% 90% at 20% 0%, rgba(162, 188, 255, 0.22), transparent 58%),
-      linear-gradient(155deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(24, 28, 40, 0.22) 100%),
+      radial-gradient(120% 90% at 20% 0%, rgba(120, 140, 185, 0.14), transparent 58%),
+      linear-gradient(155deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.025) 48%, rgba(16, 20, 30, 0.22) 100%),
       var(--selected);
-    backdrop-filter: blur(20px) saturate(175%);
+    /* Software-rendered shell (--disable-gpu): no backdrop-filter. The layered
+       gradients above already give the frosted look at a fraction of the cost. */
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.28),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.2),
-      0 6px 18px rgba(0, 0, 0, 0.28);
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+      0 6px 18px rgba(0, 0, 0, 0.26);
   }
 
   :root[data-theme='light'] .app-frame[data-glass='liquid-glass'] .rail-capsule,

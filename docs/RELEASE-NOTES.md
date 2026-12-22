@@ -1,6 +1,10 @@
-# SocialDeck v0.1.0（第一阶段开发原型，修复版）
+# SocialDeck 发布记录
 
-> 注：本页是 v0.1.0 修复版的历史发布说明，不代表 1.52 累积测试版。最新 1.52 的交付物、验证与待人工验收项见 [ACCEPTANCE-v1.52.md](ACCEPTANCE-v1.52.md)（早期 1.5 见 [ACCEPTANCE-v1.5.md](ACCEPTANCE-v1.5.md)）。
+- [v1.61 · Gmail、切站与内存管理](RELEASE-v1.61.md)（2026-12-22）
+- [v1.6 预览版](RELEASE-v1.6.md)
+- [v1.52 验收记录](ACCEPTANCE-v1.52.md)
+
+## v0.1.0 历史记录
 
 发布时间：2026-12-20。
 

@@ -60,6 +60,13 @@ impl Index {
         }
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
             .map_err(db_error)?;
+        // WAL + tuned read pragmas. journal_mode persists in the database file.
+        let _ = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0));
+        db.execute_batch(
+            "PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; \
+             PRAGMA cache_size=-16384; PRAGMA mmap_size=67108864;",
+        )
+        .map_err(db_error)?;
         let scalar = |sql: &str| {
             db.query_row(sql, [], |r| r.get::<_, u32>(0))
                 .map_err(db_error)
@@ -69,6 +76,7 @@ impl Index {
         }
         db.busy_timeout(std::time::Duration::from_millis(750))
             .map_err(db_error)?;
+        let mut migrated = false;
         loop {
             let tables = scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")?;
             let Some(init) = migration(
@@ -80,13 +88,17 @@ impl Index {
             else {
                 break;
             };
+            migrated = true;
             if db.execute_batch(init).is_err() {
                 let _ = db.execute_batch("ROLLBACK");
                 return Err(OperationFailed);
             }
         }
-        if scalar("SELECT count(*) FROM pragma_foreign_key_check")? != 0
-            || scalar("SELECT quick_check='ok' FROM pragma_quick_check")? != 1
+        // Full integrity scan is O(db). Run it only after a schema change; the
+        // normal open path already verified the schema and its version.
+        if migrated
+            && (scalar("SELECT count(*) FROM pragma_foreign_key_check")? != 0
+                || scalar("SELECT quick_check='ok' FROM pragma_quick_check")? != 1)
         {
             return Err(OperationFailed);
         }

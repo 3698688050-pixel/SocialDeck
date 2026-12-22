@@ -243,6 +243,7 @@ export function MailWorkspacePage({
 }: MailWorkspacePageProps) {
   const c = COPY[ui];
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(initialAccountId ?? null);
   const [showWizard, setShowWizard] = useState(false);
   const [showCreds, setShowCreds] = useState(false);
@@ -309,6 +310,8 @@ export function MailWorkspacePage({
       });
     } catch {
       setError(c.error);
+    } finally {
+      setAccountsLoaded(true);
     }
   }, [bridge, workspaceId, initialAccountId, c.error]);
 
@@ -390,6 +393,9 @@ export function MailWorkspacePage({
   );
 
   useEffect(() => {
+    // On remount an empty initial list says nothing about the retained WebView.
+    // Wait for account resolution before deciding whether to close it.
+    if (!accountsLoaded && !showWizard) return;
     if (!selectedAccount || showWizard) {
       void bridge.mailWorkspace(workspaceId, { kind: 'closeEmbeddedWebmail' }).catch(() => {});
       return;
@@ -418,6 +424,7 @@ export function MailWorkspacePage({
   }, [
     bridge,
     workspaceId,
+    accountsLoaded,
     selectedAccount,
     showWizard,
     refreshStandardFolder,

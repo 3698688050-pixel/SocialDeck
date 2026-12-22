@@ -45,6 +45,7 @@ test('switches to webmail account and triggers embedded mount and detach', async
     expect(screen.getByText(/隔离 WebView2/)).toBeInTheDocument();
   });
   expect(bridge.calls.some((call) => call.endsWith(':openEmbeddedWebmail'))).toBe(true);
+  expect(bridge.calls.some((call) => call.endsWith(':closeEmbeddedWebmail'))).toBe(false);
 
   fireEvent.click(screen.getByRole('button', { name: '拆出独立窗口' }));
   await waitFor(() => {

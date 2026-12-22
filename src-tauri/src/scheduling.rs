@@ -7,6 +7,7 @@ pub const IDLE_DELAY: Duration = Duration::from_secs(2);
 const TRIM_DELAY: Duration = Duration::from_secs(5);
 pub const RECHECK_DELAY: Duration = Duration::from_secs(30);
 pub const RELEASE_DELAY: Duration = Duration::from_secs(120);
+pub const COMPACT_DELAY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryStage {
@@ -19,7 +20,7 @@ pub fn next_memory_step(
     hidden_since: Option<Instant>,
     defer_until: Option<Instant>,
     loading: bool,
-    can_release: bool,
+    release_after: Option<Duration>,
     stage: MemoryStage,
 ) -> Option<(Instant, MemoryStage)> {
     let since = hidden_since?;
@@ -30,8 +31,7 @@ pub fn next_memory_step(
         + match stage {
             MemoryStage::LowerTarget => IDLE_DELAY,
             MemoryStage::Trim => TRIM_DELAY,
-            MemoryStage::Release if can_release => RELEASE_DELAY,
-            MemoryStage::Release => return None,
+            MemoryStage::Release => release_after?,
         };
     let due = defer_until.map_or(base_due, |d| base_due.max(d));
     Some((due, stage))
@@ -174,20 +174,33 @@ mod tests {
             (Trim, TRIM_DELAY),
             (Release, RELEASE_DELAY),
         ] {
-            assert_eq!(next_memory_step(None, None, false, true, stage), None);
-            assert_eq!(next_memory_step(Some(t0), None, true, true, stage), None);
             assert_eq!(
-                next_memory_step(Some(t0), None, false, true, stage),
+                next_memory_step(None, None, false, Some(RELEASE_DELAY), stage),
+                None
+            );
+            assert_eq!(
+                next_memory_step(Some(t0), None, true, Some(RELEASE_DELAY), stage),
+                None
+            );
+            assert_eq!(
+                next_memory_step(Some(t0), None, false, Some(RELEASE_DELAY), stage),
                 Some((t0 + delay, stage))
             );
         }
+        assert_eq!(next_memory_step(Some(t0), None, false, None, Release), None);
         assert_eq!(
-            next_memory_step(Some(t0), None, false, false, Release),
-            None
+            next_memory_step(Some(t0), None, false, Some(COMPACT_DELAY), Release),
+            Some((t0 + COMPACT_DELAY, Release))
         );
         let deferred = t0 + RELEASE_DELAY + RECHECK_DELAY;
         assert_eq!(
-            next_memory_step(Some(t0), Some(deferred), false, true, Release),
+            next_memory_step(
+                Some(t0),
+                Some(deferred),
+                false,
+                Some(RELEASE_DELAY),
+                Release
+            ),
             Some((deferred, Release))
         );
     }

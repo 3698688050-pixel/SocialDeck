@@ -64,6 +64,7 @@ pub struct Report {
     panel: Panel,
     low_memory: [bool; 4],
     embedded_webmail: Option<(String, bool)>,
+    mail_ready: Option<u64>,
 }
 pub fn inspect(m: &Manager) -> Report {
     let size = m.host.inner_size().unwrap();
@@ -120,6 +121,11 @@ pub fn inspect(m: &Manager) -> Report {
             .tabs
             .each_ref()
             .map(|tab| tab.as_ref().is_some_and(|t| t.low_memory)),
+        mail_ready: m
+            .embedded_webmail
+            .as_ref()
+            .filter(|w| !w.loading)
+            .map(|w| w.instance),
         embedded_webmail: m.embedded_webmail.as_ref().map(|w| {
             (
                 w.account_id.as_str().to_owned(),
@@ -297,6 +303,8 @@ pub fn start(host: Host, control: Control) {
                 ui05::exercise(&host, &control);
             } else if std::env::args().any(|arg| arg == "ui06") {
                 ui06::exercise(&host, &control);
+            } else if std::env::args().any(|arg| arg == "gmail-perf") {
+                perf::gmail(&control);
             } else if std::env::var_os("SOCIALDECK_PERF").is_some() {
                 perf::exercise(&host, &control);
             } else if local_url(Site::X).is_some() {

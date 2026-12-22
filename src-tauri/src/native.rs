@@ -66,6 +66,38 @@ pub fn verified(view: &View, expected: crate::storage::Identity, inline: bool) -
     }
 }
 
+/// Shared-environment check: the shared user-data folder identity AND the Named
+/// Profile name must both match. Never reduces isolation to "same folder".
+pub fn verified_shared(view: &View, expected: crate::storage::Identity, name: &str) -> bool {
+    let (tx, rx) = mpsc::channel();
+    let wanted = name.to_owned();
+    if view
+        .with_webview(move |native| {
+            let check = || -> windows_core::Result<bool> {
+                unsafe {
+                    let env = native.environment().cast::<ICoreWebView2Environment7>()?;
+                    let mut path = windows_core::PWSTR::null();
+                    env.UserDataFolder(&mut path)?;
+                    let folder = webview2_com::take_pwstr(path);
+                    if !expected.matches(std::path::Path::new(&folder)) {
+                        return Ok(false);
+                    }
+                    let core = native.controller().CoreWebView2()?;
+                    let profile = core.cast::<ICoreWebView2_13>()?.Profile()?;
+                    let mut actual = windows_core::PWSTR::null();
+                    profile.ProfileName(&mut actual)?;
+                    Ok(webview2_com::take_pwstr(actual) == wanted)
+                }
+            };
+            let _ = tx.send(check().unwrap_or(false));
+        })
+        .is_err()
+    {
+        return false;
+    }
+    rx.recv_timeout(Duration::from_secs(8)) == Ok(true)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Signal {
     Focus,
@@ -387,6 +419,8 @@ pub fn attach(
 /// interception to an embedded isolated webmail WebView2 child.
 pub fn attach_webmail(
     view: &View,
+    workspace: crate::workspace::WorkspaceId,
+    instance: u64,
     tx: Sender<Event>,
     header: LanguageHeader,
     allowed_origin: tauri::Url,
@@ -396,6 +430,12 @@ pub fn attach_webmail(
     view.with_webview(move |native| {
         let keys_tx = tx.clone();
         let popup_tx = tx.clone();
+        let start_tx = tx.clone();
+        let complete_tx = tx.clone();
+        let fail_tx = tx;
+        let start_ws = workspace.clone();
+        let complete_ws = workspace.clone();
+        let fail_ws = workspace;
         let nav_origin = allowed_origin.origin();
         let install = || -> windows_core::Result<()> {
             unsafe {
@@ -473,7 +513,7 @@ pub fn attach_webmail(
                 )?;
                 core.AddWebResourceRequestedFilter(
                     windows_core::w!("*"),
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
                 )?;
                 core.add_WebResourceRequested(
                     &webview2_com::WebResourceRequestedEventHandler::create(Box::new(
@@ -488,6 +528,65 @@ pub fn attach_webmail(
                             Ok(())
                         },
                     )),
+                    &mut token,
+                )?;
+                core.add_NavigationStarting(
+                    &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                        if let Some(a) = args {
+                            let mut cancelled = Default::default();
+                            a.Cancel(&mut cancelled)?;
+                            if !cancelled.as_bool() {
+                                let mut id = 0;
+                                a.NavigationId(&mut id)?;
+                                let _ = start_tx.send(Event::WebmailSignal(
+                                    start_ws.clone(),
+                                    instance,
+                                    Signal::Started(id),
+                                ));
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+                core.add_NavigationCompleted(
+                    &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                        if let Some(a) = args {
+                            let mut id = 0;
+                            a.NavigationId(&mut id)?;
+                            let mut success = Default::default();
+                            a.IsSuccess(&mut success)?;
+                            let mut code = Default::default();
+                            a.WebErrorStatus(&mut code)?;
+                            let mut http = 0;
+                            if let Ok(v2) = a.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                                let _ = v2.HttpStatusCode(&mut http);
+                            }
+                            let _ = complete_tx.send(Event::WebmailSignal(
+                                complete_ws.clone(),
+                                instance,
+                                Signal::Completed(id, success.as_bool(), http, code.0),
+                            ));
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+                core.add_ProcessFailed(
+                    &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                        if let Some(a) = args {
+                            let mut kind = Default::default();
+                            a.ProcessFailedKind(&mut kind)?;
+                            if let Some(signal) = classify_process_failure(kind) {
+                                let _ = fail_tx.send(Event::WebmailSignal(
+                                    fail_ws.clone(),
+                                    instance,
+                                    signal,
+                                ));
+                            }
+                        }
+                        Ok(())
+                    })),
                     &mut token,
                 )?;
                 Ok(())

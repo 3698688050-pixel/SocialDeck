@@ -29,6 +29,24 @@ pub fn browser_args() -> &'static str {
     }
 }
 
+/// The local React shell only draws controls. Keep hardware acceleration on
+/// for third-party pages, including Gmail editors, media and video calls.
+pub fn shell_args() -> String {
+    format!("{} --disable-gpu", browser_args())
+}
+
+/// Gmail is a heavy SPA where `--optimize-for-size` slows JIT compilation for
+/// opening messages and initializing the reply editor. Default it off for Gmail
+/// unless explicitly overridden via `SOCIALDECK_JS_OPTIMIZE_SIZE`.
+pub fn webmail_browser_args(gmail_mode: bool) -> &'static str {
+    match std::env::var("SOCIALDECK_JS_OPTIMIZE_SIZE").as_deref() {
+        Ok("0") => BROWSER_ARGS_DEFAULT_JS,
+        Ok("1") => BROWSER_ARGS,
+        _ if gmail_mode => BROWSER_ARGS_DEFAULT_JS,
+        _ => BROWSER_ARGS,
+    }
+}
+
 pub fn target(view: &View, low: bool) -> bool {
     let requested = if low {
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
@@ -67,7 +85,7 @@ pub fn target(view: &View, low: bool) -> bool {
 /// scroll state are retained. Skipped unless explicitly enabled so existing
 /// background-site behavior remains unchanged by default.
 pub fn suspend_hidden(view: &View) -> bool {
-    if std::env::var_os("SOCIALDECK_SUSPEND_HIDDEN").is_none() {
+    if std::env::var("SOCIALDECK_SUSPEND_HIDDEN").as_deref() != Ok("1") {
         return false;
     }
     let (tx, rx) = mpsc::channel();
@@ -85,6 +103,11 @@ pub fn suspend_hidden(view: &View) -> bool {
                     let core = controller.CoreWebView2()?.cast::<ICoreWebView2_3>()?;
                     core.TrySuspend(&webview2_com::TrySuspendCompletedHandler::create(Box::new(
                         move |hr, success| {
+                            if !success || hr.is_err() {
+                                // Surface why the freeze was refused (diagnostics only;
+                                // fixed text, never page content or URLs).
+                                eprintln!("SOCIALDECK_TRY_SUSPEND failed success={success} hr={hr:?}");
+                            }
                             let _ = send.send(hr.is_ok() && success);
                             Ok(())
                         },
@@ -104,7 +127,7 @@ pub fn suspend_hidden(view: &View) -> bool {
 }
 
 pub fn resume(view: &View) -> bool {
-    if std::env::var_os("SOCIALDECK_SUSPEND_HIDDEN").is_none() {
+    if std::env::var("SOCIALDECK_SUSPEND_HIDDEN").as_deref() != Ok("1") {
         return false;
     }
     view.with_webview(|native| {
@@ -124,6 +147,37 @@ pub fn resume(view: &View) -> bool {
 // This only affects residency. Closing an explicitly selected idle view is what
 // releases the environment's allocations. Never enumerate unrelated processes.
 pub fn trim_hidden(view: &View) {
+    trim_environment(view, Trim::Hidden);
+}
+
+/// The local shell loads the JS bundle and startup resources only once. Return
+/// its cold startup pages once, never on a timer loop.
+pub fn trim_startup_shell(view: &View) {
+    if view.label() == "shell" {
+        trim_environment(view, Trim::Shell);
+    }
+}
+
+/// After first navigation, return startup pages from the browser and services
+/// only. Leave the live page renderer and compositor working sets untouched.
+pub fn trim_startup_services(view: &View) {
+    trim_environment(view, Trim::Services);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Trim {
+    Hidden,
+    Shell,
+    Services,
+}
+
+fn trim_environment(view: &View, scope: Trim) {
+    // A shared environment's GetProcessInfos lists every webview's processes, so
+    // a per-view trim would zero other tabs' working sets. Skip it in shared mode;
+    // MemoryUsageTargetLevel + TrySuspend still apply per controller.
+    if crate::shared_env::enabled() {
+        return;
+    }
     let (tx, rx) = mpsc::channel();
     if view
         .with_webview(move |native| {
@@ -133,7 +187,7 @@ pub fn trim_hidden(view: &View) {
                 unsafe {
                     let mut visible = Default::default();
                     native.controller().IsVisible(&mut visible)?;
-                    if visible.as_bool() {
+                    if scope == Trim::Hidden && visible.as_bool() {
                         return Ok(Vec::new());
                     }
                     let infos = native
@@ -144,8 +198,18 @@ pub fn trim_hidden(view: &View) {
                     infos.Count(&mut count)?;
                     let mut result = Vec::new();
                     for i in 0..count {
+                        let info = infos.GetValueAtIndex(i)?;
+                        if scope == Trim::Services {
+                            let mut kind = Default::default();
+                            info.Kind(&mut kind)?;
+                            if kind != COREWEBVIEW2_PROCESS_KIND_BROWSER
+                                && kind != COREWEBVIEW2_PROCESS_KIND_UTILITY
+                            {
+                                continue;
+                            }
+                        }
                         let mut pid = 0;
-                        infos.GetValueAtIndex(i)?.ProcessId(&mut pid)?;
+                        info.ProcessId(&mut pid)?;
                         if pid <= 0 || pid as u32 == std::process::id() {
                             continue;
                         }

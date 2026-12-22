@@ -110,7 +110,7 @@ fn check_scales(host: &Host, r: &Report) {
         );
         assert_eq!(view.size().unwrap(), PhysicalSize::new(f.width, f.height));
         ui(host, move |host| {
-            Mode::NativeOverlay.apply(host, Some(f), true, false)
+            Mode::NativeOverlay.apply(host, Some(f), true, false, false)
         });
         assert!(
             matches!(sample(host, f), Some((1.., true, true, true))),

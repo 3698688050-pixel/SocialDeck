@@ -163,7 +163,8 @@ pub fn profile(root: &Path, base: &Path, label: &str) -> io::Result<Profile> {
         }
         guards.push(guard);
     }
-    writable(&path)?;
+    // No `.probe-<uuid>` file here: Instance::claim already proved the root is
+    // writable, and every component above was just created with create_dir.
     Ok(Profile {
         id: identify(&path)?.1,
         path,

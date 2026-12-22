@@ -5,7 +5,10 @@ use crate::{
     memory,
     model::{Layout, Panel, Phase, Site, Snapshot},
     native::{self, Signal},
-    scheduling::{next_memory_step, LastSite, MemoryStage, LOAD_TIMEOUT, RECHECK_DELAY},
+    scheduling::{
+        next_memory_step, LastSite, MemoryStage, COMPACT_DELAY, LOAD_TIMEOUT, RECHECK_DELAY,
+        RELEASE_DELAY,
+    },
     settings::{Languages, SettingsStore},
     workspace::{Action, Apply, Index, State, Workspace, WorkspaceId},
     Choice, Control, Event, Host, Updates, View,
@@ -41,15 +44,21 @@ pub(crate) struct Tab {
     defer_until: Option<Instant>,
     downloads: Arc<AtomicUsize>,
     bounds: Option<Frame>,
+    last_frame: Option<Frame>,
     history: (bool, bool),
     navigation: Option<u64>,
     since: Instant,
 }
 impl Tab {
-    pub(super) fn foreground(&mut self) {
+    /// State part of `foreground()`. `place()` uses this alone and batches the
+    /// WebView2 memory calls into its own UI dispatch.
+    pub(super) fn prepare_foreground(&mut self) {
         self.hidden_since = None;
         self.defer_until = None;
         self.stage = MemoryStage::LowerTarget;
+    }
+    pub(super) fn foreground(&mut self) {
+        self.prepare_foreground();
         let _ = memory::resume(&self.view);
         if self.low_memory && memory::target(&self.view, false) {
             self.low_memory = false;
@@ -75,13 +84,13 @@ impl Tab {
     fn is_downloading(&self) -> bool {
         self.downloads.load(Ordering::Acquire) > 0
     }
-    fn memory_step(&self, can_release: bool) -> Option<(Instant, MemoryStage)> {
+    fn memory_step(&self, release_after: Option<Duration>) -> Option<(Instant, MemoryStage)> {
         let loading = matches!(self.phase, Phase::Loading | Phase::Creating);
         next_memory_step(
             self.hidden_since,
             self.defer_until,
             loading,
-            can_release && self.phase == Phase::Ready && self.navigation.is_none(),
+            release_after.filter(|_| self.phase == Phase::Ready && self.navigation.is_none()),
             self.stage,
         )
     }
@@ -183,11 +192,54 @@ fn observe_signal(
 pub(crate) struct EmbeddedWebmail {
     pub workspace: WorkspaceId,
     pub account_id: crate::mail::MailAccountId,
+    pub instance: u64,
+    pub loading: bool,
     pub view: View,
     pub header: native::LanguageHeader,
     pub top_bar: u32,
     pub bounds: Option<Frame>,
+    last_frame: Option<Frame>,
+    navigation: Option<u64>,
+    startup_trim_due: Option<Instant>,
+    hidden_since: Option<Instant>,
+    stage: MemoryStage,
+    low_memory: bool,
     _profile: crate::storage::Profile,
+}
+
+impl EmbeddedWebmail {
+    fn memory_step(&self) -> Option<(Instant, MemoryStage)> {
+        // Mail may contain a draft. Never schedule an automatic close or suspension.
+        next_memory_step(self.hidden_since, None, self.loading, None, self.stage)
+    }
+
+    fn service_memory(&mut self, now: Instant) {
+        if self.startup_trim_due.is_some_and(|due| due <= now) {
+            self.startup_trim_due = None;
+            if !self.loading && self.bounds.is_some() {
+                memory::trim_startup_services(&self.view);
+            }
+        }
+        let Some((due, step)) = self.memory_step() else {
+            return;
+        };
+        if due > now || self.bounds.is_some() {
+            return;
+        }
+        match step {
+            MemoryStage::LowerTarget => {
+                self.low_memory = memory::target(&self.view, true);
+                self.stage = MemoryStage::Trim;
+            }
+            MemoryStage::Trim => {
+                if memory::quiet_and_hidden(&self.view) {
+                    memory::trim_hidden(&self.view);
+                }
+                self.stage = MemoryStage::Release;
+            }
+            MemoryStage::Release => {}
+        }
+    }
 }
 
 pub(crate) struct Manager {
@@ -217,6 +269,12 @@ pub(crate) struct Manager {
     startup_instance: Option<u64>,
     recovery_generation: u64,
     deferred_init_due: Option<Instant>,
+    shell_trim_due: Option<Instant>,
+    // Window metrics change only on Resize/ScaleFactorChanged; cache the UI-thread
+    // read per generation so hot switches do not queue an extra main-thread round trip.
+    layout_generation: u64,
+    layout_cache: Option<(u64, Option<Layout>)>,
+    compact: bool,
     deferred_initialized: bool,
 }
 
@@ -228,13 +286,18 @@ fn perf_mark(stage: &str) {
 #[cfg(not(feature = "smoke"))]
 fn perf_mark(_: &str) {}
 
+const GMAIL_ACCOUNT: &str = "00000000-0000-4000-8000-000000000005";
+const GMAIL_HOME: &str = "https://mail.google.com/mail/";
+
 fn mail_entry_mode() -> &'static str {
-    match std::env::var("SOCIALDECK_MAIL_ENTRY_MODE").as_deref() {
+    // Read once: this is consulted on every snapshot publish and every mail switch.
+    static MODE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| match std::env::var("SOCIALDECK_MAIL_ENTRY_MODE").as_deref() {
         Ok("workspace") => "workspace",
         Ok("gmail-primary") => "gmail-primary",
         _ if cfg!(feature = "smoke") => "workspace",
         _ => "gmail-primary",
-    }
+    })
 }
 
 pub(crate) fn allows_gmail_url(url: &tauri::Url) -> bool {
@@ -302,6 +365,10 @@ impl Manager {
             startup_instance: None,
             recovery_generation: 0,
             deferred_init_due: None,
+            shell_trim_due: None,
+            layout_generation: 0,
+            layout_cache: None,
+            compact: std::env::var("SOCIALDECK_COMPACT").as_deref() == Ok("1"),
             deferred_initialized: false,
         }
     }
@@ -335,15 +402,41 @@ impl Manager {
             self.published = Some(next);
         }
     }
-    fn layout(&self) -> Option<Layout> {
-        if self.host.is_minimized().unwrap_or(true) {
-            return None;
+    fn layout(&mut self) -> Option<Layout> {
+        if let Some((generation, layout)) = self.layout_cache {
+            if generation == self.layout_generation {
+                return layout;
+            }
         }
-        Layout::new(self.host.inner_size().ok()?, self.host.scale_factor().ok()?)
+        let layout = self.read_layout();
+        self.layout_cache = Some((self.layout_generation, layout));
+        layout
+    }
+    fn read_layout(&self) -> Option<Layout> {
+        // Read all window metrics in one UI turn, including across a DPI change.
+        let host = self.host.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.host
+            .run_on_main_thread(move || {
+                let read = || {
+                    if host.is_minimized().unwrap_or(true) {
+                        return None;
+                    }
+                    Layout::new(host.inner_size().ok()?, host.scale_factor().ok()?)
+                };
+                let _ = tx.send(read());
+            })
+            .ok()?;
+        rx.recv().ok()?
     }
     fn create(&mut self, site: Site, space: &Workspace) -> Result<Tab, Phase> {
         let profile = crate::storage::profile(&self.root, &space.id.base(&self.root), site.label())
             .map_err(|_| Phase::Storage)?;
+        // Opt-in shared environment: one browser process group, one Named Profile
+        // per workspace × site for cookie / storage isolation.
+        let shared = crate::shared_env::environment();
+        let shared_name =
+            crate::shared_env::profile_name(&format!("site:{}:{}", space.id.as_str(), site.label()));
         self.next_instance += 1;
         let instance = self.next_instance;
         let tx = self.control.tx.clone();
@@ -391,7 +484,16 @@ impl Manager {
             popup(&url);
             NewWindowResponse::Deny
         });
+        // In shared mode reuse the single environment; wry then skips creating a
+        // new browser/gpu/network process group for this view.
+        let builder = match shared.clone() {
+            Some(env) => builder.with_environment(env),
+            None => builder,
+        };
         let x = self.host.inner_size().map_err(|_| Phase::Display)?.width as i32;
+        if shared.is_some() {
+            tauri_runtime_wry::set_next_profile_name(Some(shared_name.clone()));
+        }
         let view = self
             .host
             .add_child(
@@ -400,7 +502,12 @@ impl Manager {
                 PhysicalSize::new(1u32, 1u32),
             )
             .map_err(|_| Phase::Display)?;
-        if !native::verified(&view, profile.id, false) {
+        let verified = match shared.is_some() {
+            true => crate::shared_env::identity()
+                .is_some_and(|id| native::verified_shared(&view, id, &shared_name)),
+            false => native::verified(&view, profile.id, false),
+        };
+        if !verified {
             let _ = view.close();
             return Err(Phase::Storage);
         }
@@ -445,6 +552,7 @@ impl Manager {
             defer_until: None,
             downloads,
             bounds: None,
+            last_frame: None,
             phase: Phase::Loading,
             host: String::new(),
             blocked: None,
@@ -466,6 +574,17 @@ impl Manager {
         self.active != Some(site)
             && !self.deck.contains(site)
             && self.tab(site).is_some_and(|tab| tab.bounds.is_none())
+    }
+
+    fn release_after(&self, site: Site) -> Option<Duration> {
+        if !self.off_deck(site) {
+            return None;
+        }
+        if self.compact {
+            Some(COMPACT_DELAY)
+        } else {
+            self.index.current().auto_release.then_some(RELEASE_DELAY)
+        }
     }
 
     fn release_background(&mut self, site: Site) -> bool {
@@ -497,14 +616,13 @@ impl Manager {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        let auto = self.index.current().auto_release;
         Site::ALL
             .into_iter()
             .filter_map(|site| {
                 let tab = self.tabs[site as usize].as_ref()?;
                 let load_due = (tab.phase == Phase::Loading).then_some(tab.since + LOAD_TIMEOUT);
                 let mem_due = tab
-                    .memory_step(auto && self.off_deck(site))
+                    .memory_step(self.release_after(site))
                     .map(|(due, _)| due);
                 match (load_due, mem_due) {
                     (Some(a), Some(b)) => Some(a.min(b)),
@@ -514,9 +632,33 @@ impl Manager {
             .chain(self.selection.deadline())
             .chain(self.notifications.deadline())
             .chain(self.deferred_init_due)
+            .chain(self.shell_trim_due)
+            .chain(
+                self.embedded_webmail
+                    .as_ref()
+                    .and_then(|w| w.startup_trim_due),
+            )
+            .chain(
+                self.embedded_webmail
+                    .as_ref()
+                    .and_then(|w| w.memory_step())
+                    .map(|(due, _)| due),
+            )
             .min()
     }
     fn service_timers(&mut self, now: Instant) {
+        if self.shell_trim_due.is_some_and(|due| due <= now) {
+            self.shell_trim_due = None;
+            memory::trim_startup_shell(&self.shell);
+            for tab in self.tabs.iter().flatten() {
+                if tab.bounds.is_some() && tab.phase == Phase::Ready && !tab.is_downloading() {
+                    memory::trim_startup_services(&tab.view);
+                }
+            }
+        }
+        if let Some(mail) = self.embedded_webmail.as_mut() {
+            mail.service_memory(now);
+        }
         if self.deferred_init_due.is_some_and(|due| due <= now) {
             self.deferred_init_due = None;
             self.initialize_notifications();
@@ -541,10 +683,9 @@ impl Manager {
                 changed = true;
             }
         }
-        let auto = self.index.current().auto_release;
         for site in Site::ALL {
             let i = site as usize;
-            let eligible = auto && self.off_deck(site);
+            let eligible = self.release_after(site);
             let Some(tab) = &mut self.tabs[i] else {
                 continue;
             };
@@ -562,8 +703,10 @@ impl Manager {
                 }
                 MemoryStage::Trim => {
                     if !tab.is_downloading() && memory::quiet_and_hidden(&tab.view) {
-                        memory::trim_hidden(&tab.view);
+                        // Freeze hidden JS/timers first, only then release the pages they
+                        // would otherwise fault straight back in.
                         memory::suspend_hidden(&tab.view);
+                        memory::trim_hidden(&tab.view);
                     }
                     tab.stage = MemoryStage::Release;
                 }
@@ -647,23 +790,44 @@ impl Manager {
         }
         Err("invalid_webmail_url")
     }
+    fn open_gmail(&mut self) -> Result<(), &'static str> {
+        // Reuse the live document, including unsaved edits and navigation history.
+        if self.embedded_webmail.as_ref().is_some_and(|w| {
+            w.workspace == self.index.active && w.account_id.as_str() == GMAIL_ACCOUNT
+        }) {
+            self.place(self.deck, Panel::Mail, true, None)
+                .map_err(|_| "webmail_display_failed")?;
+            return Ok(());
+        }
+        let scope = crate::mail::AccountScope {
+            workspace_id: self
+                .index
+                .active
+                .as_str()
+                .to_owned()
+                .try_into()
+                .map_err(|_| "stale_workspace")?,
+            account_id: GMAIL_ACCOUNT
+                .to_owned()
+                .try_into()
+                .map_err(|_| "gmail_init_failed")?,
+        };
+        self.open_embedded_webmail(&scope, GMAIL_HOME, 52)
+    }
+
     fn open_embedded_webmail(
         &mut self,
-        account: &crate::mail::MailAccount,
+        scope: &crate::mail::AccountScope,
         raw_url: &str,
         top_bar: u32,
     ) -> Result<(), &'static str> {
-        if self.panel != Panel::Mail
-            || account.scope.workspace_id.as_str() != self.index.active.as_str()
-        {
+        if scope.workspace_id.as_str() != self.index.active.as_str() {
             return Err("stale_workspace");
         }
         let url = self.resolve_embedded_webmail_url(raw_url)?;
         let top_bar = top_bar.clamp(36, 160);
         if let Some(existing) = self.embedded_webmail.as_mut() {
-            if existing.workspace == self.index.active
-                && existing.account_id == account.scope.account_id
-            {
+            if existing.workspace == self.index.active && existing.account_id == scope.account_id {
                 existing.top_bar = top_bar;
                 self.place(self.deck, Panel::Mail, true, None)
                     .map_err(|_| "webmail_display_failed")?;
@@ -671,19 +835,34 @@ impl Manager {
             }
         }
         self.close_embedded_webmail();
-        let profile = crate::mail_accounts::webmail_profile(&self.root, &account.scope)
+        let profile = crate::mail_accounts::webmail_profile(&self.root, scope)
             .map_err(|_| "webmail_storage")?;
+        let shared = crate::shared_env::environment();
+        let shared_name = crate::shared_env::profile_name(&format!(
+            "mail:{}:{}",
+            scope.workspace_id.as_str(),
+            scope.account_id.as_str()
+        ));
         self.next_instance += 1;
         let instance = self.next_instance;
+        let gmail_mode = mail_entry_mode() == "gmail-primary" && allows_gmail_url(&url);
+        #[cfg(feature = "smoke")]
+        let url = if gmail_mode && std::env::args().any(|a| a == "gmail-perf") {
+            crate::smoke::local_url(Site::X)
+                .unwrap()
+                .join("/gmail")
+                .unwrap()
+        } else {
+            url
+        };
         let allowed_origin = url.origin();
         let allowed_scheme = url.scheme().to_owned();
-        let gmail_mode = mail_entry_mode() == "gmail-primary" && allows_gmail_url(&url);
         let builder = WebviewBuilder::new(
             format!("mail-web-{instance}"),
             WebviewUrl::External("about:blank".parse().unwrap()),
         )
         .data_directory(profile.path.clone())
-        .additional_browser_args(memory::browser_args())
+        .additional_browser_args(memory::webmail_browser_args(gmail_mode))
         .focused(false)
         .on_navigation(move |target| {
             target.scheme() == "about"
@@ -694,11 +873,18 @@ impl Manager {
                     && target.origin() == allowed_origin)
         })
         .on_new_window(|_, _| NewWindowResponse::Deny);
+        let builder = match shared.clone() {
+            Some(env) => builder.with_environment(env),
+            None => builder,
+        };
         let x = self
             .host
             .inner_size()
             .map_err(|_| "webmail_display_failed")?
             .width as i32;
+        if shared.is_some() {
+            tauri_runtime_wry::set_next_profile_name(Some(shared_name.clone()));
+        }
         let view = self
             .host
             .add_child(
@@ -707,7 +893,12 @@ impl Manager {
                 PhysicalSize::new(1u32, 1u32),
             )
             .map_err(|_| "webmail_window_failed")?;
-        if !native::verified(&view, profile.id, false) {
+        let verified = match shared.is_some() {
+            true => crate::shared_env::identity()
+                .is_some_and(|id| native::verified_shared(&view, id, &shared_name)),
+            false => native::verified(&view, profile.id, false),
+        };
+        if !verified {
             let _ = view.close();
             return Err("webmail_storage");
         }
@@ -722,6 +913,8 @@ impl Manager {
         if view.hide().is_err()
             || native::attach_webmail(
                 &view,
+                self.index.active.clone(),
+                instance,
                 self.control.tx.clone(),
                 header.clone(),
                 url.clone(),
@@ -735,11 +928,19 @@ impl Manager {
         }
         self.embedded_webmail = Some(EmbeddedWebmail {
             workspace: self.index.active.clone(),
-            account_id: account.scope.account_id.clone(),
+            account_id: scope.account_id.clone(),
+            instance,
+            loading: true,
             view,
             header,
             top_bar,
             bounds: None,
+            last_frame: None,
+            navigation: None,
+            startup_trim_due: Some(Instant::now() + Duration::from_secs(8)),
+            hidden_since: None,
+            stage: MemoryStage::LowerTarget,
+            low_memory: false,
             _profile: profile,
         });
         if self.place(self.deck, Panel::Mail, true, None).is_err() {
@@ -868,6 +1069,7 @@ impl Manager {
                     self.published = None;
                     self.updates = Some(updates);
                     if initial {
+                        self.shell_trim_due = Some(Instant::now() + Duration::from_secs(8));
                         let _ = self.control.choose(self.deck.focused(), false);
                     }
                 }
@@ -908,7 +1110,7 @@ impl Manager {
                                     | deck::Action::Reload
                                     | deck::Action::Home
                             ) {
-                                let home = "https://accounts.google.com/ServiceLogin?service=mail&passive=true&continue=https%3A%2F%2Fmail.google.com%2Fmail%2F".parse().unwrap();
+                                let home = GMAIL_HOME.parse().unwrap();
                                 native::navigate_raw(&webmail.view, action, home)
                                     .map_err(|_| "navigation_failed")
                             } else {
@@ -1109,7 +1311,7 @@ impl Manager {
                                     return Err("invalid_webmail_url");
                                 };
                                 self.open_embedded_webmail(
-                                    &acc,
+                                    &acc.scope,
                                     raw,
                                     top_bar_px.unwrap_or(mail_workspace::DEFAULT_MAIL_TOP_BAR_PX),
                                 )?;
@@ -1204,6 +1406,49 @@ impl Manager {
                     crate::transfers::external(&self.host, &url);
                     continue;
                 }
+                Event::WebmailSignal(workspace, instance, signal) => {
+                    if self.index.active != workspace {
+                        continue;
+                    }
+                    let Some(webmail) = self
+                        .embedded_webmail
+                        .as_mut()
+                        .filter(|w| w.workspace == workspace && w.instance == instance)
+                    else {
+                        continue;
+                    };
+                    match signal {
+                        Signal::Started(id) => {
+                            webmail.navigation = Some(id);
+                            webmail.loading = true;
+                        }
+                        Signal::Completed(id, ..) if webmail.navigation == Some(id) => {
+                            webmail.navigation = None;
+                            webmail.loading = false;
+                            if self.panel == Panel::Mail {
+                                let _ = self
+                                    .host
+                                    .run_on_main_thread(crate::transition::finish_loading);
+                            }
+                        }
+                        Signal::Gone => {
+                            webmail.loading = false;
+                            if self.panel == Panel::Mail {
+                                let _ = self.host.run_on_main_thread(crate::transition::cancel);
+                            }
+                            eprintln!("webmail process exited");
+                        }
+                        Signal::Unresponsive => {
+                            webmail.loading = false;
+                            if self.panel == Panel::Mail {
+                                let _ = self.host.run_on_main_thread(crate::transition::cancel);
+                            }
+                            eprintln!("webmail renderer unresponsive");
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 Event::ExternalLink(url) => {
                     crate::transfers::external(&self.host, &url);
                     continue;
@@ -1252,6 +1497,15 @@ impl Manager {
                             if was_loading && tab.phase != Phase::Loading && tab.bounds.is_none() {
                                 tab.reset_hidden_timer(Instant::now());
                             }
+                            if was_loading
+                                && tab.phase != Phase::Loading
+                                && self.panel == Panel::Rail
+                                && self.active == Some(site)
+                            {
+                                let _ = self
+                                    .host
+                                    .run_on_main_thread(crate::transition::finish_loading);
+                            }
                         }
                     }
                     if schedule_deferred {
@@ -1266,6 +1520,8 @@ impl Manager {
                         .pending
                         .resizing
                         .store(false, Ordering::Release);
+                    // Window metrics may have changed (size, DPI or minimize state).
+                    self.layout_generation = self.layout_generation.wrapping_add(1);
                     self.resize();
                     self.publish();
                     if self.panel == Panel::Rail {
@@ -1297,40 +1553,10 @@ impl Manager {
                     continue;
                 }
                 Event::OpenMail(reply) => {
-                    let result = self.show_mail().and_then(|()| {
-                        if mail_entry_mode() == "gmail-primary" {
-                            let ws: crate::mail::MailWorkspaceId = self
-                                .index
-                                .active
-                                .as_str()
-                                .to_owned()
-                                .try_into()
-                                .map_err(|_| "stale_workspace")?;
-                            let account_id: crate::mail::MailAccountId =
-                                "00000000-0000-4000-8000-000000000005"
-                                    .to_owned()
-                                    .try_into()
-                                    .map_err(|_| "gmail_init_failed")?;
-                            const GMAIL_LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?service=mail&passive=true&continue=https%3A%2F%2Fmail.google.com%2Fmail%2F";
-                            let account = crate::mail::MailAccount {
-                                scope: crate::mail::AccountScope {
-                                    workspace_id: ws,
-                                    account_id,
-                                },
-                                display_name: "Gmail".into(),
-                                address: "gmail@google.com".into(),
-                                connection: crate::mail::MailConnection::Web {
-                                    url: Some(GMAIL_LOGIN_URL.into()),
-                                },
-                                created_at_ms: 0,
-                                oauth: None,
-                                bridge: None,
-                            };
-                            self.open_embedded_webmail(&account, GMAIL_LOGIN_URL, 52)?;
-                        }
-                        Ok(())
-                    });
-                    self.initialize_notifications();
+                    let result = self.show_mail();
+                    if mail_entry_mode() != "gmail-primary" {
+                        self.initialize_notifications();
+                    }
                     let succeeded = result.is_ok();
                     let _ = reply.send(result);
                     if succeeded {

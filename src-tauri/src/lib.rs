@@ -14,6 +14,7 @@ mod native;
 mod notifications;
 mod scheduling;
 mod settings;
+mod shared_env;
 #[cfg(feature = "smoke")]
 mod smoke;
 mod snippets;
@@ -90,6 +91,7 @@ enum Event {
     ),
     WebmailShortcut(Site),
     WebmailExternal(tauri::Url),
+    WebmailSignal(workspace::WorkspaceId, u64, native::Signal),
     ExternalLink(tauri::Url),
     Deck(
         workspace::WorkspaceId,
@@ -457,6 +459,16 @@ pub fn run() {
             let shell_dir = storage::preflight(&root).unwrap_or_else(|_| {
                 startup_error("数据目录存在冲突、联接或不可写。已停止加载，请检查目录后重试。")
             });
+            // Opt-in: one shared WebView2 environment + a Named Profile per
+            // workspace × site. Default remains one environment per profile.
+            if shared_env::enabled() {
+                let shared = storage::verified_dir(&root, &["shared-env"]).unwrap_or_else(|_| {
+                    startup_error("共享 WebView2 数据目录存在冲突、联接或不可写。已停止加载。")
+                });
+                if shared_env::init(&shared.path, shared.id).is_err() {
+                    startup_error("共享 WebView2 环境初始化失败。请去掉 SOCIALDECK_ENV_MODE 后重试。");
+                }
+            }
             let index = workspace::Index::open(&root, legacy).or_else(|error| {
                 if error.kind() == std::io::ErrorKind::InvalidData {
                     workspace::Index::recover(&root, confirm_recovery)
@@ -528,7 +540,7 @@ pub fn run() {
             } else { shell_path };
             let rail = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
                 .data_directory(shell_path)
-                .additional_browser_args(memory::browser_args())
+                .additional_browser_args(&memory::shell_args())
                 .background_color(background)
                 .on_navigation(local)
                 .on_new_window(|_, _| NewWindowResponse::Deny);

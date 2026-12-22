@@ -69,19 +69,29 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    fn parse(text: &str) -> Self {
+        let Ok(mut value) = serde_json::from_str::<Self>(text) else {
+            return Self::default();
+        };
+        if serde_json::from_str::<serde_json::Value>(text)
+            .is_ok_and(|v| v.get("theme").is_some() && v.get("languages").is_none())
+        {
+            value.languages.ui = UiLanguage::ZhHans;
+        }
+        value
+    }
+
+    fn has_saved_languages_text(text: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .and_then(|value| value.get("languages").cloned())
+            .is_some_and(|languages| serde_json::from_value::<Languages>(languages).is_ok())
+    }
+
+    #[cfg(any(test, feature = "smoke"))]
     pub fn try_load(root: &Path) -> io::Result<Self> {
         match fs::read_to_string(root.join("settings.json")) {
-            Ok(text) => {
-                let Ok(mut value) = serde_json::from_str::<Self>(&text) else {
-                    return Ok(Self::default());
-                };
-                if serde_json::from_str::<serde_json::Value>(&text)
-                    .is_ok_and(|v| v.get("theme").is_some() && v.get("languages").is_none())
-                {
-                    value.languages.ui = UiLanguage::ZhHans;
-                }
-                Ok(value)
-            }
+            Ok(text) => Ok(Self::parse(&text)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(err) => Err(err),
         }
@@ -108,19 +118,21 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
-    /// Only an explicitly saved, valid `languages` object replaces the legacy
-    /// Simplified-Chinese interface; a missing, empty, or damaged old file does not.
-    fn has_saved_languages(root: &Path) -> bool {
-        fs::read_to_string(root.join("settings.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|value| value.get("languages").cloned())
-            .is_some_and(|languages| serde_json::from_value::<Languages>(languages).is_ok())
-    }
-
     fn load_state(root: &Path, legacy: bool) -> Result<Preferences, &'static str> {
-        let mut value = Preferences::try_load(root).map_err(|_| "load_failed")?;
-        if legacy && !Self::has_saved_languages(root) {
+        // One read, one parse pass: read the file once and reuse the text for
+        // both the preferences and the legacy saved-languages check.
+        let text = match fs::read_to_string(root.join("settings.json")) {
+            Ok(text) => Some(text),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return Err("load_failed"),
+        };
+        let mut value = match &text {
+            Some(text) => Preferences::parse(text),
+            None => Preferences::default(),
+        };
+        // Only an explicitly saved, valid `languages` object replaces the legacy
+        // Simplified-Chinese interface; a missing, empty, or damaged old file does not.
+        if legacy && !text.as_deref().is_some_and(Preferences::has_saved_languages_text) {
             value.languages.ui = UiLanguage::ZhHans;
         }
         Ok(value)

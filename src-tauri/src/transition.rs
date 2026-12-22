@@ -1,7 +1,12 @@
 //! One non-activating owned window per host. All HWNDs stay on the UI thread.
 //! Paint only a synthetic tint. No browser surface, pixels or page data are read.
 use crate::{deck::Frame, settings::Theme, Host, SettingsStore};
-use std::{cell::Cell, ptr::null_mut, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    ptr::null_mut,
+    sync::atomic::{AtomicU8, Ordering},
+    time::Instant,
+};
 use tauri::Manager;
 use windows_sys::{
     core::w,
@@ -25,10 +30,17 @@ pub(crate) enum Mode {
 impl Mode {
     /// Called inside the same UI dispatch as the page swap. Repositioning a pane
     /// must not restart its clock. A failed effect never prevents a page commit.
-    pub fn apply(self, host: &Host, target: Option<Frame>, entering: bool, rescale: bool) -> Self {
+    pub fn apply(
+        self,
+        host: &Host,
+        target: Option<Frame>,
+        entering: bool,
+        rescale: bool,
+        hold_until_loaded: bool,
+    ) -> Self {
         match (self, target) {
             (Self::NativeOverlay | Self::LiquidGlass, Some(frame)) if entering => {
-                if !start(host, frame, self == Self::LiquidGlass) {
+                if !start(host, frame, self == Self::LiquidGlass, hold_until_loaded) {
                     return Self::ShellBackdrop;
                 }
             }
@@ -49,7 +61,42 @@ impl Mode {
         }
     }
 
+    fn code(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::ShellBackdrop => 1,
+            Self::NativeOverlay => 2,
+            Self::LiquidGlass => 3,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Off),
+            1 => Some(Self::ShellBackdrop),
+            2 => Some(Self::NativeOverlay),
+            3 => Some(Self::LiquidGlass),
+            _ => None,
+        }
+    }
+
+    /// Re-resolve the mode after a Windows setting or theme change.
+    pub fn invalidate() {
+        MODE_CACHE.store(NONE_CODE, Ordering::Relaxed);
+    }
+
+    /// Resolving used to read the environment plus the registry and call
+    /// `SystemParametersInfoW` on every switch. Cache it; `invalidate` drops it.
     pub fn current() -> Self {
+        if let Some(mode) = Self::from_code(MODE_CACHE.load(Ordering::Relaxed)) {
+            return mode;
+        }
+        let mode = Self::resolve_current();
+        MODE_CACHE.store(mode.code(), Ordering::Relaxed);
+        mode
+    }
+
+    fn resolve_current() -> Self {
         let default = if cfg!(feature = "smoke") {
             "native-overlay"
         } else {
@@ -92,11 +139,18 @@ impl Mode {
     }
 }
 
+const NONE_CODE: u8 = 0xff;
+static MODE_CACHE: AtomicU8 = AtomicU8::new(NONE_CODE);
+
 const CLASS: windows_sys::core::PCWSTR = w!("SocialDeck.PaneGlass");
 const TIMER: usize = 1;
 const STYLES: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
 const DURATION_MS: u128 = 150; // rail.css --speed-highlightFadeOut
-const LIQUID_DURATION_MS: u128 = 280; // Fluid deceleration sweep for liquid-glass mode
+const LIQUID_DURATION_MS: u128 = 950; // Slower liquid-glass sweep for already-loaded tabs
+const LIQUID_SWEEP_MS: f32 = 700.0; // One-way sheen pass; full ping-pong round-trip is 1.4s
+const LIQUID_FADE_OUT_MS: u128 = 380; // Gentle fade-out after page load completes
+const LIQUID_MAX_HOLD_MS: u128 = 12_000; // Safety ceiling so a stalled page never stays dimmed
+const LIQUID_TIMER_MS: u32 = 28; // ~36 fps to avoid starving WebView2/UI thread during heavy SPAs
 
 #[derive(Clone, Copy)]
 struct Layer {
@@ -105,11 +159,108 @@ struct Layer {
     frame: Frame,
     light: bool,
     liquid: bool,
+    hold_until_loaded: bool,
     start: Option<Instant>,
+    ending_since: Option<Instant>,
 }
 
 thread_local! {
     static LAYER: Cell<Option<Layer>> = const { Cell::new(None) };
+    static SURFACE: RefCell<Option<SurfaceCache>> = const { RefCell::new(None) };
+}
+
+/// One pre-packed BGRA word per diagonal index. Storing the already-packed word
+/// lets non-corner rows become a single `copy_from_slice` (memcpy) instead of a
+/// per-pixel bounds-checked load + shift/or across four separate Vecs.
+struct SheenLut {
+    packed: Vec<u32>,
+}
+
+impl SheenLut {
+    fn new() -> Self {
+        Self { packed: Vec::new() }
+    }
+
+    fn prepare(&mut self, len: usize) {
+        self.packed.clear();
+        self.packed.reserve(len);
+    }
+}
+
+/// Reusable offscreen DIBSection and LUT backing buffer for the UI-thread layered overlay.
+/// Avoids per-frame GDI object and heap allocations while heavy SPAs share the UI thread.
+struct SurfaceCache {
+    dc: HDC,
+    dib: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u32,
+    width: i32,
+    height: i32,
+    lut: SheenLut,
+}
+
+impl SurfaceCache {
+    unsafe fn create(width: i32, height: i32) -> Option<Self> {
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let _ = (width as usize).checked_mul(height as usize)?;
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height, // top-down DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = null_mut();
+        let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if dib.is_null() || bits.is_null() {
+            if !dib.is_null() {
+                DeleteObject(dib);
+            }
+            DeleteDC(dc);
+            return None;
+        }
+        let old = SelectObject(dc, dib);
+        Some(Self {
+            dc,
+            dib,
+            old,
+            bits: bits.cast::<u32>(),
+            width,
+            height,
+            lut: SheenLut::new(),
+        })
+    }
+}
+
+impl Drop for SurfaceCache {
+    fn drop(&mut self) {
+        // SAFETY: created on this UI thread and released before thread teardown or resize.
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.dib);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+fn clear_surface_cache() {
+    SURFACE.with(|slot| {
+        // A layered-window update can re-enter the window procedure.
+        if let Ok(mut cache) = slot.try_borrow_mut() {
+            cache.take();
+        }
+    });
 }
 
 #[cfg(feature = "smoke")]
@@ -122,18 +273,55 @@ fn opacity(ms: u128) -> u8 {
     (54 * remaining * remaining).div_ceil(DURATION_MS * DURATION_MS) as u8
 }
 
-/// Smooth fluid envelope for liquid glass: gentle 12% attack, long expo tail.
+/// Smooth fluid envelope for liquid glass: gentle 15% attack, slow smooth tail.
 fn liquid_envelope(t: f32) -> f32 {
     if t <= 0.0 || t >= 1.0 {
         return 0.0;
     }
-    if t < 0.12 {
-        let u = t / 0.12;
+    if t < 0.15 {
+        let u = t / 0.15;
         u * u * (3.0 - 2.0 * u)
     } else {
-        let u = (t - 0.12) / 0.88;
-        (1.0 - u).powf(2.4)
+        let u = (t - 0.15) / 0.85;
+        (1.0 - u).powf(1.85)
     }
+}
+
+/// Compute `(envelope, sweep_phase)` where `sweep_phase` smoothly ping-pongs in `0.0..=1.0`.
+fn liquid_motion(
+    elapsed_ms: u128,
+    hold_until_loaded: bool,
+    ending_elapsed_ms: Option<u128>,
+) -> Option<(f32, f32)> {
+    let sweep_phase =
+        0.5 - 0.5 * ((elapsed_ms as f32 / LIQUID_SWEEP_MS) * std::f32::consts::PI).cos();
+    if hold_until_loaded {
+        if let Some(fade_ms) = ending_elapsed_ms {
+            if fade_ms >= LIQUID_FADE_OUT_MS {
+                return None;
+            }
+            let u = fade_ms as f32 / LIQUID_FADE_OUT_MS as f32;
+            return Some(((1.0 - u).powf(2.0), sweep_phase));
+        }
+        if elapsed_ms >= LIQUID_MAX_HOLD_MS {
+            return None;
+        }
+        let attack = if elapsed_ms < 180 {
+            let u = elapsed_ms as f32 / 180.0;
+            u * u * (3.0 - 2.0 * u)
+        } else {
+            1.0
+        };
+        // Subtle breathing pulse while waiting for the page to finish loading.
+        let pulse =
+            0.78 + 0.22 * (0.5 + 0.5 * ((elapsed_ms as f32 / 900.0) * std::f32::consts::PI).cos());
+        return Some((attack * pulse, sweep_phase));
+    }
+    let t = (elapsed_ms as f32) / (LIQUID_DURATION_MS as f32);
+    if t >= 1.0 {
+        return None;
+    }
+    Some((liquid_envelope(t), sweep_phase))
 }
 
 impl Layer {
@@ -196,14 +384,14 @@ impl Layer {
         }
     }
 
-    fn render_liquid(self, t: f32) -> bool {
+    fn render_liquid(self, env: f32, sweep_phase: f32) -> bool {
         let w = self.frame.width.max(1) as i32;
         let h = self.frame.height.max(1) as i32;
         let mut origin = POINT {
             x: self.frame.x as i32,
             y: self.frame.y as i32,
         };
-        // SAFETY: screen coordinates checked via ClientToScreen; DIB and DC freed before return.
+        // SAFETY: screen coordinates checked via ClientToScreen; SurfaceCache stays on this UI thread.
         unsafe {
             if IsWindowVisible(self.owner) == 0
                 || IsIconic(self.owner) != 0
@@ -211,66 +399,66 @@ impl Layer {
             {
                 return false;
             }
-            let dc = CreateCompatibleDC(null_mut());
-            if dc.is_null() {
-                return false;
-            }
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h, // top-down DIB
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits: *mut core::ffi::c_void = null_mut();
-            let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if dib.is_null() || bits.is_null() {
-                if !dib.is_null() {
-                    DeleteObject(dib);
+            SURFACE.with(|slot| {
+                let mut guard = slot.borrow_mut();
+                if !guard
+                    .as_ref()
+                    .is_some_and(|c| c.width == w && c.height == h)
+                {
+                    *guard = SurfaceCache::create(w, h);
                 }
-                DeleteDC(dc);
-                return false;
-            }
-            let old = SelectObject(dc, dib);
-            let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
-            fill_liquid_glass(pixels, w as usize, h as usize, t, self.light);
-            let size = SIZE { cx: w, cy: h };
-            let src = POINT { x: 0, y: 0 };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            let ok = UpdateLayeredWindow(
-                self.window,
-                null_mut(),
-                &origin,
-                &size,
-                dc,
-                &src,
-                0,
-                &blend,
-                ULW_ALPHA,
-            ) != 0;
-            SelectObject(dc, old);
-            DeleteObject(dib);
-            DeleteDC(dc);
-            ok
+                let Some(cache) = guard.as_mut() else {
+                    return false;
+                };
+                let len = (w as usize) * (h as usize);
+                let pixels = std::slice::from_raw_parts_mut(cache.bits, len);
+                fill_liquid_glass(
+                    pixels,
+                    w as usize,
+                    h as usize,
+                    env,
+                    sweep_phase,
+                    self.light,
+                    &mut cache.lut,
+                );
+                let size = SIZE { cx: w, cy: h };
+                let src = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                UpdateLayeredWindow(
+                    self.window,
+                    null_mut(),
+                    &origin,
+                    &size,
+                    cache.dc,
+                    &src,
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                ) != 0
+            })
         }
     }
 
     fn tick(self) {
         let Some(start) = self.start else { return };
-        let elapsed_ms = start.elapsed().as_millis();
+        let now = Instant::now();
+        let elapsed_ms = now.saturating_duration_since(start).as_millis();
         if self.liquid {
-            let t = (elapsed_ms as f32) / (LIQUID_DURATION_MS as f32);
-            if t >= 1.0 || !self.render_liquid(t) {
+            let ending_ms = self
+                .ending_since
+                .map(|end| now.saturating_duration_since(end).as_millis());
+            let Some((env, sweep_phase)) =
+                liquid_motion(elapsed_ms, self.hold_until_loaded, ending_ms)
+            else {
+                cancel();
+                return;
+            };
+            if !self.render_liquid(env, sweep_phase) {
                 cancel();
             }
             return;
@@ -287,43 +475,47 @@ impl Layer {
 
 /// Fast premultiplied BGRA liquid-glass synthesis using a 1D diagonal sheen LUT.
 /// No pixels are read from the underlying webview.
-fn fill_liquid_glass(pixels: &mut [u32], w: usize, h: usize, t: f32, light: bool) {
-    let env = liquid_envelope(t);
+fn fill_liquid_glass(
+    pixels: &mut [u32],
+    w: usize,
+    h: usize,
+    env: f32,
+    sweep_phase: f32,
+    light: bool,
+    lut: &mut SheenLut,
+) {
     if env <= 0.002 || w < 4 || h < 4 {
         pixels.fill(0);
         return;
     }
 
-    // Diagonal sweep position travels smoothly from -0.25 to 1.25.
-    let ease_t = 1.0 - (1.0 - t).powi(3);
-    let sweep_center = -0.25 + 1.50 * ease_t;
-    let sweep_half = 0.24_f32;
+    // Diagonal sheen glides back and forth across the pane.
+    let sweep_center = -0.15 + 1.30 * sweep_phase;
+    let sweep_half = 0.28_f32;
     let diag_len = (w + h) as f32;
     let inv_diag = 1.0 / diag_len.max(1.0);
 
-    // Theme glass base + sheen dispersion colors.
+    // Dimmer, softer smoked-glass base and gentle reflection highlight.
     let (base_r, base_g, base_b, base_a) = if light {
-        (244.0_f32, 249.0_f32, 255.0_f32, 86.0 * env)
+        (182.0_f32, 194.0_f32, 206.0_f32, 62.0 * env)
     } else {
-        (24.0_f32, 28.0_f32, 40.0_f32, 92.0 * env)
+        (12.0_f32, 15.0_f32, 22.0_f32, 68.0 * env)
     };
     let (sheen_r, sheen_g, sheen_b, sheen_a) = if light {
-        (255.0_f32, 255.0_f32, 255.0_f32, 96.0 * env)
+        (228.0_f32, 236.0_f32, 244.0_f32, 46.0 * env)
     } else {
-        (162.0_f32, 188.0_f32, 255.0_f32, 72.0 * env)
+        (108.0_f32, 124.0_f32, 158.0_f32, 44.0 * env)
     };
     let (disp_r, disp_g, disp_b) = if light {
-        (190.0_f32, 232.0_f32, 245.0_f32)
+        (156.0_f32, 188.0_f32, 204.0_f32)
     } else {
-        (98.0_f32, 114.0_f32, 230.0_f32)
+        (68.0_f32, 82.0_f32, 156.0_f32)
     };
 
     // Precompute 1D diagonal sheen LUT for O(w+h) trig work.
+    let pack = |r: u32, g: u32, b: u32, a: u32| (a << 24) | (r << 16) | (g << 8) | b;
     let lut_len = w + h;
-    let mut lut_r = Vec::with_capacity(lut_len);
-    let mut lut_g = Vec::with_capacity(lut_len);
-    let mut lut_b = Vec::with_capacity(lut_len);
-    let mut lut_a = Vec::with_capacity(lut_len);
+    lut.prepare(lut_len);
     for d in 0..lut_len {
         let u = d as f32 * inv_diag;
         let dist = u - sweep_center;
@@ -337,11 +529,11 @@ fn fill_liquid_glass(pixels: &mut [u32], w: usize, h: usize, t: f32, light: bool
         // Subtle prismatic tint slightly offset on the trailing/leading edge.
         let disp = if (norm - 0.35).abs() < 0.65 {
             let c = ((norm - 0.35) / 0.65 * std::f32::consts::FRAC_PI_2).cos();
-            c * c * 0.38
+            c * c * 0.24
         } else {
             0.0
         };
-        let a = (base_a + sheen_a * band + 26.0 * disp * env).clamp(0.0, 220.0);
+        let a = (base_a + sheen_a * band + 16.0 * disp * env).clamp(0.0, 148.0);
         let af = a / 255.0;
         let r =
             (base_r * (1.0 - band) + sheen_r * band + (disp_r - base_r) * disp).clamp(0.0, 255.0);
@@ -349,16 +541,17 @@ fn fill_liquid_glass(pixels: &mut [u32], w: usize, h: usize, t: f32, light: bool
             (base_g * (1.0 - band) + sheen_g * band + (disp_g - base_g) * disp).clamp(0.0, 255.0);
         let b =
             (base_b * (1.0 - band) + sheen_b * band + (disp_b - base_b) * disp).clamp(0.0, 255.0);
-        lut_r.push((r * af).round() as u32);
-        lut_g.push((g * af).round() as u32);
-        lut_b.push((b * af).round() as u32);
-        lut_a.push(a.round() as u32);
+        lut.packed.push(pack(
+            (r * af).round() as u32,
+            (g * af).round() as u32,
+            (b * af).round() as u32,
+            a.round() as u32,
+        ));
     }
 
-    // Specular rim highlight color (premultiplied).
-    let rim_a = (135.0 * env).round().clamp(0.0, 200.0) as u32;
-    let rim_soft_a = (72.0 * env).round().clamp(0.0, 140.0) as u32;
-    let pack = |r: u32, g: u32, b: u32, a: u32| (a << 24) | (r << 16) | (g << 8) | b;
+    // Soft specular rim highlight color (premultiplied), dimmed to avoid harsh flashes.
+    let rim_a = (84.0 * env).round().clamp(0.0, 128.0) as u32;
+    let rim_soft_a = (40.0 * env).round().clamp(0.0, 80.0) as u32;
     let rim_top = if light {
         pack(rim_a, rim_a, rim_a, rim_a)
     } else {
@@ -383,6 +576,22 @@ fn fill_liquid_glass(pixels: &mut [u32], w: usize, h: usize, t: f32, light: bool
         let row = &mut pixels[y * w..(y + 1) * w];
         let is_top = y < 2;
         let is_bottom = y >= h - 1;
+        let in_corner_y = y < radius || y >= h - radius;
+        if !in_corner_y {
+            let left_end = 2.min(w);
+            row[..left_end].fill(rim_top);
+            if w > left_end {
+                let right_start = w.saturating_sub(1).max(left_end);
+                let span = right_start - left_end;
+                let start = left_end + y;
+                // Whole-row memcpy from the pre-packed LUT (was a per-pixel pack loop).
+                if span > 0 && start + span <= lut.packed.len() {
+                    row[left_end..right_start].copy_from_slice(&lut.packed[start..start + span]);
+                }
+                row[right_start..].fill(rim_soft);
+            }
+            continue;
+        }
         for (x, out) in row.iter_mut().enumerate() {
             // Rounded-corner mask with 2px rim check.
             let cx = if x < radius {
@@ -416,7 +625,7 @@ fn fill_liquid_glass(pixels: &mut [u32], w: usize, h: usize, t: f32, light: bool
                 *out = rim_soft;
             } else {
                 let d = x + y;
-                *out = pack(lut_r[d], lut_g[d], lut_b[d], lut_a[d]);
+                *out = lut.packed[d];
             }
         }
     }
@@ -427,19 +636,46 @@ pub fn cancel() {
         return;
     };
     layer.start = None;
+    layer.ending_since = None;
     LAYER.set(Some(layer));
     // SAFETY: UI thread, same owned popup. Hiding never restores or takes focus.
     unsafe {
         KillTimer(layer.window, TIMER);
         ShowWindow(layer.window, SW_HIDE);
     }
+    // Reuse the DIB between frames, but not for the entire app lifetime.
+    if layer.liquid {
+        clear_surface_cache();
+    }
+}
+
+pub fn finish_loading() {
+    let Some(mut layer) = LAYER.get().filter(|l| {
+        l.start.is_some() && l.liquid && l.hold_until_loaded && l.ending_since.is_none()
+    }) else {
+        return;
+    };
+    layer.ending_since = Some(Instant::now());
+    LAYER.set(Some(layer));
 }
 
 pub fn follow_owner() {
     if let Some(layer) = LAYER.get().filter(|l| l.start.is_some()) {
         if layer.liquid {
-            let t = layer.start.unwrap().elapsed().as_millis() as f32 / LIQUID_DURATION_MS as f32;
-            if t >= 1.0 || !layer.render_liquid(t) {
+            let now = Instant::now();
+            let elapsed_ms = now
+                .saturating_duration_since(layer.start.unwrap())
+                .as_millis();
+            let ending_ms = layer
+                .ending_since
+                .map(|end| now.saturating_duration_since(end).as_millis());
+            let Some((env, sweep_phase)) =
+                liquid_motion(elapsed_ms, layer.hold_until_loaded, ending_ms)
+            else {
+                cancel();
+                return;
+            };
+            if !layer.render_liquid(env, sweep_phase) {
                 cancel();
             }
         } else if !layer.align() {
@@ -457,7 +693,7 @@ fn resize(frame: Frame) {
     follow_owner();
 }
 
-fn start(host: &Host, frame: Frame, liquid: bool) -> bool {
+fn start(host: &Host, frame: Frame, liquid: bool, hold_until_loaded: bool) -> bool {
     let Ok(handle) = host.hwnd() else {
         return false;
     };
@@ -482,13 +718,17 @@ fn start(host: &Host, frame: Frame, liquid: bool) -> bool {
         frame,
         light,
         liquid,
+        hold_until_loaded: liquid && hold_until_loaded,
         start: Some(Instant::now()),
+        ending_since: None,
     };
     LAYER.set(Some(layer));
     // SAFETY: UI thread layered popup. Never steals focus or blocks input.
     unsafe {
         if liquid {
-            if !layer.render_liquid(0.0) || SetTimer(window, TIMER, 16, None) == 0 {
+            if !layer.render_liquid(0.18, 0.0)
+                || SetTimer(window, TIMER, LIQUID_TIMER_MS, None) == 0
+            {
                 cancel();
                 return false;
             }
@@ -520,6 +760,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_NCHITTEST => HTTRANSPARENT as LRESULT,
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            Mode::invalidate();
             cancel();
             DefWindowProcW(hwnd, msg, w, l)
         }
@@ -541,6 +782,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             0
         }
         WM_NCDESTROY => {
+            if LAYER.get().is_some_and(|l| l.window == hwnd) {
+                clear_surface_cache();
+            }
             LAYER.set(None);
             DefWindowProcW(hwnd, msg, w, l)
         }
@@ -618,7 +862,30 @@ mod tests {
         assert_eq!(opacity(150), 0);
         assert_eq!(opacity(u128::MAX), 0);
         assert_eq!(liquid_envelope(0.0), 0.0);
-        assert!(liquid_envelope(0.12) > 0.9);
+        assert!(liquid_envelope(0.15) > 0.9);
         assert_eq!(liquid_envelope(1.0), 0.0);
+        let (env_wait, sweep_a) = liquid_motion(350, true, None).unwrap();
+        let (_, sweep_b) = liquid_motion(700, true, None).unwrap();
+        let (_, sweep_c) = liquid_motion(1400, true, None).unwrap();
+        assert!(env_wait > 0.7 && env_wait <= 1.0);
+        assert!(sweep_b > sweep_a && sweep_c < sweep_b);
+        assert!(liquid_motion(1000, true, Some(LIQUID_FADE_OUT_MS)).is_none());
+    }
+
+    #[test]
+    fn liquid_glass_fast_path_reuses_lut_and_clips_corners() {
+        let mut lut = SheenLut::new();
+        let (w, h) = (64usize, 64usize);
+        let mut buf = vec![0xdead_beef_u32; w * h];
+        fill_liquid_glass(&mut buf, w, h, 0.85, 0.5, false, &mut lut);
+        assert_eq!(buf[0], 0);
+        assert_eq!(buf[w - 1], 0);
+        let mid = (h / 2) * w;
+        assert_eq!(buf[mid], buf[mid + 1]);
+        assert_ne!(buf[mid + w / 2], 0);
+        assert_ne!(buf[mid + w / 2], 0xdead_beef_u32);
+        let cap = lut.packed.capacity();
+        fill_liquid_glass(&mut buf, w, h, 0.6, 0.8, true, &mut lut);
+        assert_eq!(lut.packed.capacity(), cap);
     }
 }
