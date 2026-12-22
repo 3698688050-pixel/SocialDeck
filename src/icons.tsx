@@ -161,6 +161,64 @@ export function ArrowLeftIcon({ size = 17 }: IconProps) {
   );
 }
 
+export function WorkspaceIcon({ size = 18 }: IconProps) {
+  return (
+    <svg
+      className="workspace-icon"
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="4" y="4" width="16" height="6" rx="2" />
+      <rect x="4" y="14" width="16" height="6" rx="2" />
+      <path d="M8 7h.01M8 17h.01" />
+    </svg>
+  );
+}
+
+export function ChevronDownIcon({ size = 12 }: IconProps) {
+  return (
+    <svg
+      className="workspace-chevron"
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+export function CloseIcon({ size = 16 }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M6 6l12 12M18 6 6 18" />
+    </svg>
+  );
+}
+
 export function CheckIcon({ size = 14 }: IconProps) {
   return (
     <svg
@@ -175,6 +233,66 @@ export function CheckIcon({ size = 14 }: IconProps) {
       aria-hidden="true"
     >
       <path d="M4 12.5l5 5L20 6.5" />
+    </svg>
+  );
+}
+
+export function SnippetsIcon({ size = 18 }: IconProps) {
+  return (
+    <svg
+      className="snippets-icon"
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 2-2Z" />
+      <path d="M8 9h8M8 13h5" />
+    </svg>
+  );
+}
+
+export function MailIcon({ size = 26 }: IconProps) {
+  return (
+    <svg
+      className="brand-icon mail-icon"
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="5" width="18" height="14" rx="2.5" />
+      <path d="m3.8 6.8 8.2 6.2 8.2-6.2" />
+    </svg>
+  );
+}
+
+export function BellIcon({ size = 18 }: IconProps) {
+  return (
+    <svg
+      className="notifications-icon"
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
     </svg>
   );
 }

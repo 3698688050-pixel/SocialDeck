@@ -28,6 +28,15 @@ impl Site {
         Url::parse(&format!("https://{}/", self.host())).expect("fixed site URL")
     }
     pub fn allows(self, url: &Url) -> bool {
+        #[cfg(feature = "smoke")]
+        if let Some(test) = crate::smoke::local_url(self) {
+            return url.origin() == test.origin()
+                && (url.path() == test.path()
+                    || url
+                        .path()
+                        .strip_prefix(test.path())
+                        .is_some_and(|rest| rest.starts_with('/')));
+        }
         url.scheme() == "https"
             && url.port_or_known_default() == Some(443)
             && url.host_str() == Some(self.host())
@@ -44,9 +53,7 @@ impl Site {
         Self::from_saved(&fs::read_to_string(root.join("last-site")).unwrap_or_default())
     }
     pub fn save(self, root: &Path) -> std::io::Result<()> {
-        let tmp = root.join("last-site.tmp");
-        fs::write(&tmp, self.label())?;
-        fs::rename(tmp, root.join("last-site"))
+        crate::storage::replace(&root.join("last-site"), self.label().as_bytes())
     }
 }
 
@@ -75,10 +82,13 @@ pub enum Phase {
 pub enum Panel {
     Rail,
     Settings,
+    Mail,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
+    pub deck: crate::deck::State,
+    pub workspace: crate::workspace::WorkspaceId,
     pub active: Option<Site>,
     pub target: Site,
     pub phase: Phase,
@@ -90,6 +100,7 @@ pub struct Snapshot {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Layout {
+    pub scale: f64,
     pub rail: u32,
     pub width: u32,
     pub height: u32,
@@ -98,21 +109,11 @@ impl Layout {
     pub fn new(size: PhysicalSize<u32>, scale: f64) -> Option<Self> {
         let rail = (112.0 * scale).round() as u32;
         (size.width > rail && size.height > 0 && rail > 0).then_some(Self {
+            scale,
             rail,
             width: size.width,
             height: size.height,
         })
-    }
-    pub fn bounds(self, shell: bool) -> Rect {
-        let (x, w) = if shell {
-            (0, self.rail)
-        } else {
-            (self.rail, self.width - self.rail)
-        };
-        Rect {
-            position: PhysicalPosition::new(x as i32, 0).into(),
-            size: PhysicalSize::new(w, self.height).into(),
-        }
     }
     pub fn full(self) -> Rect {
         Rect {
@@ -161,14 +162,7 @@ mod tests {
         for (scale, rail) in [(1., 112), (1.25, 140), (1.5, 168), (1.75, 196)] {
             let l = Layout::new(PhysicalSize::new(1073, 640), scale).unwrap();
             assert_eq!(l.rail, rail);
-            assert_eq!(
-                l.bounds(false).position.to_physical::<i32>(scale).x,
-                rail as i32
-            );
-            assert_eq!(
-                l.bounds(false).size.to_physical::<u32>(scale).width + rail,
-                1073
-            );
+            assert_eq!(l.full().size.to_physical::<u32>(scale).width, 1073);
         }
         let l = Layout::new(PhysicalSize::new(1440, 900), 1.0).unwrap();
         let full = l.full();

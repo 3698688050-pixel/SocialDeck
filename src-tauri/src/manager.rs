@@ -1,15 +1,21 @@
+mod panes;
+mod spaces;
 use crate::{
+    deck::{self, Deck, Frame},
+    memory,
     model::{Layout, Panel, Phase, Site, Snapshot},
     native::{self, Signal},
-    scheduling::{LastSite, IDLE_DELAY, LOAD_TIMEOUT},
+    scheduling::{next_memory_step, LastSite, MemoryStage, LOAD_TIMEOUT, RECHECK_DELAY},
+    settings::{Languages, SettingsStore},
+    workspace::{Action, Apply, Index, State, Workspace, WorkspaceId},
     Choice, Control, Event, Host, Updates, View,
 };
 use std::{
-    fs,
     path::PathBuf,
     sync::{
-        atomic::Ordering,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
+        Arc,
     },
     time::{Duration, Instant},
 };
@@ -19,6 +25,9 @@ use tauri::{
 };
 
 pub(crate) struct Tab {
+    gate: crate::notifications::web::Gate,
+    header: native::LanguageHeader,
+    _profile: crate::storage::Profile,
     pub view: View,
     pub instance: u64,
     pub phase: Phase,
@@ -27,17 +36,59 @@ pub(crate) struct Tab {
     pub http: i32,
     pub error: i32,
     pub low_memory: bool,
-    bounds: Option<Layout>,
+    stage: MemoryStage,
+    hidden_since: Option<Instant>,
+    defer_until: Option<Instant>,
+    downloads: Arc<AtomicUsize>,
+    bounds: Option<Frame>,
+    history: (bool, bool),
     navigation: Option<u64>,
     since: Instant,
 }
 impl Tab {
-    fn foreground(&mut self) {
-        if self.low_memory && native::background(&self.view, false) {
+    pub(super) fn foreground(&mut self) {
+        self.hidden_since = None;
+        self.defer_until = None;
+        self.stage = MemoryStage::LowerTarget;
+        if self.low_memory && memory::target(&self.view, false) {
             self.low_memory = false;
         }
     }
+    pub(super) fn wake_for_reload(&mut self) {
+        let now = Instant::now();
+        self.foreground();
+        if self.bounds.is_none() {
+            self.reset_hidden_timer(now);
+        }
+    }
+    pub(super) fn mark_hidden(&mut self, now: Instant) {
+        if self.hidden_since.is_none() {
+            self.reset_hidden_timer(now);
+        }
+    }
+    fn reset_hidden_timer(&mut self, now: Instant) {
+        self.hidden_since = Some(now);
+        self.defer_until = None;
+        self.stage = MemoryStage::LowerTarget;
+    }
+    fn is_downloading(&self) -> bool {
+        self.downloads.load(Ordering::Acquire) > 0
+    }
+    fn memory_step(&self, can_release: bool) -> Option<(Instant, MemoryStage)> {
+        let loading = matches!(self.phase, Phase::Loading | Phase::Creating);
+        next_memory_step(
+            self.hidden_since,
+            self.defer_until,
+            loading,
+            can_release && self.phase == Phase::Ready && self.navigation.is_none(),
+            self.stage,
+        )
+    }
     fn observe(&mut self, site: Site, signal: Signal) {
+        if let Signal::History(back, forward) = signal {
+            self.history = (back, forward);
+            return;
+        }
         let url = match &signal {
             Signal::Document(id) | Signal::Completed(id, ..) if self.navigation == Some(*id) => {
                 self.view.url().ok()
@@ -111,6 +162,12 @@ fn observe_signal(
         }
         Signal::Completed(..) => {}
         Signal::Blocked(target) => *blocked = Some(target),
+        Signal::Focus
+        | Signal::Shortcut(_)
+        | Signal::OpenMail
+        | Signal::Command(_)
+        | Signal::History(..)
+        | Signal::External(_) => {}
         Signal::Gone => {
             *navigation = None;
             *phase = Phase::Crashed;
@@ -122,7 +179,26 @@ fn observe_signal(
     }
 }
 
+pub(crate) struct EmbeddedWebmail {
+    pub workspace: WorkspaceId,
+    pub account_id: crate::mail::MailAccountId,
+    pub view: View,
+    pub header: native::LanguageHeader,
+    pub top_bar: u32,
+    pub bounds: Option<Frame>,
+    _profile: crate::storage::Profile,
+}
+
 pub(crate) struct Manager {
+    notifications: crate::notifications::Hub,
+    mail_epoch: u64,
+    webmail_windows: std::collections::HashMap<String, (Host, crate::storage::Profile)>,
+    pub(crate) embedded_webmail: Option<EmbeddedWebmail>,
+    pub deck: Deck,
+    pub collapsed: bool,
+    pub index: Index,
+    applied: std::collections::HashMap<WorkspaceId, [Option<&'static str>; 4]>,
+    startup_languages: Languages,
     pub host: Host,
     pub shell: View,
     pub tabs: [Option<Tab>; 4],
@@ -132,16 +208,38 @@ pub(crate) struct Manager {
     control: Control,
     updates: Option<Updates>,
     next_instance: u64,
-    issue: Option<(Site, Phase)>,
+    pub(crate) issue: Option<(Site, Phase)>,
     selection: LastSite,
-    idle_at: Option<Instant>,
-    restore_on_resize: bool,
     published: Option<Snapshot>,
 }
 
 impl Manager {
-    pub fn new(host: Host, shell: View, root: PathBuf, control: Control) -> Self {
+    pub fn new(host: Host, shell: View, root: PathBuf, control: Control, index: Index) -> Self {
+        let startup_languages = host
+            .state::<SettingsStore>()
+            .current()
+            .unwrap_or_default()
+            .languages;
+        let applied = index
+            .spaces
+            .iter()
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    s.overrides.map(|o| startup_languages.header(o)),
+                )
+            })
+            .collect();
         Self {
+            notifications: crate::notifications::Hub::new(&root, &index.active, control.tx.clone()),
+            mail_epoch: 0,
+            webmail_windows: std::collections::HashMap::new(),
+            embedded_webmail: None,
+            deck: Deck::restore(index.current()),
+            collapsed: false,
+            index,
+            applied,
+            startup_languages,
             host,
             shell,
             root,
@@ -153,8 +251,6 @@ impl Manager {
             next_instance: 0,
             issue: None,
             selection: LastSite::default(),
-            idle_at: None,
-            restore_on_resize: false,
             published: None,
         }
     }
@@ -168,6 +264,8 @@ impl Manager {
         };
         let tab = self.tab(target);
         let next = Snapshot {
+            deck: self.deck_snapshot(),
+            workspace: self.index.active.clone(),
             active: self.active,
             target,
             phase: self
@@ -190,122 +288,46 @@ impl Manager {
         }
         Layout::new(self.host.inner_size().ok()?, self.host.scale_factor().ok()?)
     }
-    fn resize(&mut self) {
-        let Some(layout) = self.layout() else {
-            self.idle_at = Some(Instant::now() + IDLE_DELAY);
-            self.restore_on_resize = true;
-            return;
-        };
-        if self.panel == Panel::Settings {
-            let _ = self.shell.set_bounds(layout.full());
-            return;
-        }
-        let _ = self.shell.set_bounds(layout.bounds(true));
-        if let Some(tab) = self.active.and_then(|s| self.tabs[s as usize].as_mut()) {
-            tab.foreground();
-            if tab.bounds != Some(layout) && tab.view.set_bounds(layout.bounds(false)).is_ok() {
-                tab.bounds = Some(layout);
-            }
-            if self.restore_on_resize && tab.view.show().is_ok() {
-                self.restore_on_resize = false;
-            }
-        }
-    }
-    fn show_settings(&mut self) -> Result<(), &'static str> {
-        if self.panel == Panel::Settings {
-            return Ok(());
-        }
-        if self.issue.is_none() && self.active.is_none() {
-            return Err("not_ready");
-        }
-        let active = self.active;
-        if let Some(tab) = active.and_then(|site| self.tab(site)) {
-            tab.view.hide().map_err(|_| "show_settings_failed")?;
-            if native::visible(&tab.view) != Ok(false) {
-                let _ = tab.view.show();
-                return Err("show_settings_failed");
-            }
-        }
-        self.panel = Panel::Settings;
-        self.idle_at = Some(Instant::now() + IDLE_DELAY);
-        if let Some(layout) = self.layout() {
-            if self.shell.set_bounds(layout.full()).is_err() {
-                self.panel = Panel::Rail;
-                if let Some(tab) = active.and_then(|site| self.tab(site)) {
-                    let _ = tab.view.show();
-                }
-                return Err("show_settings_failed");
-            }
-        }
-        if self.host.is_focused().unwrap_or(false) {
-            let _ = self.shell.set_focus();
-        }
-        Ok(())
-    }
-    fn show_rail(&mut self) -> Result<(), &'static str> {
-        if self.panel == Panel::Rail {
-            return Ok(());
-        }
-        let Some(layout) = self.layout() else {
-            self.panel = Panel::Rail;
-            self.restore_on_resize = true;
-            return Ok(());
-        };
-        let active = self.active;
-        let target = active
-            .and_then(|site| self.tabs[site as usize].as_mut())
-            .map(|tab| {
-                tab.foreground();
-                // A full-width settings layout may have changed since the last selection.
-                tab.bounds = None;
-                tab.view.clone()
-            });
-        if let Some(view) = &target {
-            if view.set_bounds(layout.bounds(false)).is_err() {
-                return Err("show_rail_failed");
-            }
-        }
-        if self.shell.set_bounds(layout.bounds(true)).is_err() {
-            let _ = self.shell.set_bounds(layout.full());
-            return Err("show_rail_failed");
-        }
-        if let Some(view) = &target {
-            if view.show().is_err() || !matches!(native::visible(view), Ok(true)) {
-                let _ = view.hide();
-                let _ = self.shell.set_bounds(layout.full());
-                let _ = self.shell.set_focus();
-                return Err("show_rail_failed");
-            }
-        }
-        self.panel = Panel::Rail;
-        if self.host.is_focused().unwrap_or(false) {
-            if let Some(view) = &target {
-                let _ = view.set_focus();
-            } else {
-                let _ = self.shell.set_focus();
-            }
-        }
-        Ok(())
-    }
-    fn create(&mut self, site: Site) -> Result<Tab, Phase> {
-        let dir = self.root.join("profiles").join(site.label());
-        fs::create_dir_all(&dir).map_err(|_| Phase::Storage)?;
+    fn create(&mut self, site: Site, space: &Workspace) -> Result<Tab, Phase> {
+        let profile = crate::storage::profile(&self.root, &space.id.base(&self.root), site.label())
+            .map_err(|_| Phase::Storage)?;
         self.next_instance += 1;
         let instance = self.next_instance;
         let tx = self.control.tx.clone();
+        let workspace = space.id.clone();
+        let header: native::LanguageHeader = std::sync::Arc::new(std::sync::Mutex::new(
+            self.applied[&space.id][site as usize],
+        ));
         let block = move |url: &tauri::Url| {
             let host = url.host_str().unwrap_or("非网页链接").to_string();
-            let _ = tx.send(Event::Browser(site, instance, Signal::Blocked(host)));
+            let _ = tx.send(Event::Browser(
+                workspace.clone(),
+                site,
+                instance,
+                Signal::Blocked(host),
+            ));
         };
         let popup = block.clone();
+        let dir = profile.path.clone();
+        #[cfg(feature = "smoke")]
+        let dir = if std::env::args().any(|a| a == "mismatch") {
+            self.root.join("deliberate-mismatch")
+        } else {
+            dir
+        };
         // Attach native completion callbacks before starting the first HTTPS request.
         let builder = WebviewBuilder::new(
-            site.label(),
+            format!("{}-{instance}", site.label()),
             WebviewUrl::External("about:blank".parse().unwrap()),
         )
         .data_directory(dir)
+        .additional_browser_args(memory::BROWSER_ARGS)
         .focused(false)
         .on_navigation(move |url| {
+            #[cfg(feature = "smoke")]
+            if std::env::args().any(|a| a == "mismatch") && url.scheme() != "about" {
+                std::process::exit(3);
+            }
             let ok = site.allows(url);
             if !ok {
                 block(url);
@@ -325,17 +347,46 @@ impl Manager {
                 PhysicalSize::new(1u32, 1u32),
             )
             .map_err(|_| Phase::Display)?;
+        if !native::verified(&view, profile.id, false) {
+            let _ = view.close();
+            return Err(Phase::Storage);
+        }
+        let home = site.home();
+        #[cfg(feature = "smoke")]
+        let home = crate::smoke::local_url(site).unwrap_or(home);
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let gate =
+            crate::notifications::web::Gate::new(self.notifications.permission(&space.id, site));
         if view.hide().is_err()
-            || native::attach(&view, site, instance, self.control.tx.clone()).is_err()
-            || view.navigate(site.home()).is_err()
+            || crate::transfers::install(&view, downloads.clone()).is_err()
+            || native::attach(
+                &view,
+                space.id.clone(),
+                site,
+                instance,
+                self.control.tx.clone(),
+                header.clone(),
+                gate.clone(),
+            )
+            .is_err()
+            || view.navigate(home).is_err()
         {
             let _ = view.close();
             return Err(Phase::Failed);
         }
+        let now = Instant::now();
         Ok(Tab {
+            gate,
+            history: (false, false),
+            header,
+            _profile: profile,
             view,
             instance,
             low_memory: false,
+            stage: MemoryStage::LowerTarget,
+            hidden_since: Some(now),
+            defer_until: None,
+            downloads,
             bounds: None,
             phase: Phase::Loading,
             host: String::new(),
@@ -343,150 +394,77 @@ impl Manager {
             http: 0,
             error: 0,
             navigation: None,
-            since: Instant::now(),
+            since: now,
         })
     }
-    fn select(&mut self, Choice { site, retry }: Choice) -> Result<(), Phase> {
-        if self.panel == Panel::Settings {
-            self.show_rail().map_err(|_| Phase::Display)?;
-        }
-        self.issue = None;
-        if retry {
-            if let Some(tab) = self.tab(site) {
-                tab.view.close().map_err(|_| Phase::Display)?;
-            }
-            self.tabs[site as usize] = None;
-            if self.active == Some(site) {
-                self.active = None;
-            }
-        }
-        if self.tab(site).is_none() {
-            self.issue = Some((site, Phase::Creating));
-            self.publish();
-            let tab = self.create(site)?;
-            self.tabs[site as usize] = Some(tab);
-            self.issue = None;
-        }
-        if self.control.superseded(site) {
-            return Ok(());
-        }
-        let tab = self.tabs[site as usize].as_mut().unwrap();
-        tab.foreground();
-        let previous_bounds = tab.bounds;
-        let target = tab.view.clone();
-        let old = self
-            .active
-            .filter(|s| *s != site)
-            .and_then(|s| self.tab(s))
-            .map(|t| t.view.clone());
-        let same = self.active == Some(site);
-        let host = self.host.clone();
-        let control = self.control.clone();
-        let (tx, rx) = mpsc::channel();
-        // Only switch existing views here. Creation still happens on the manager thread.
-        // Group layout, visibility checks and focus in one UI dispatch.
-        self.host
-            .run_on_main_thread(move || {
-                let transition = || -> Result<Option<Layout>, Phase> {
-                    if host.is_minimized().map_err(|_| Phase::Display)? {
-                        return Ok(None);
-                    }
-                    let Some(layout) = Layout::new(
-                        host.inner_size().map_err(|_| Phase::Display)?,
-                        host.scale_factor().map_err(|_| Phase::Display)?,
-                    ) else {
-                        return Ok(None);
-                    };
-                    if previous_bounds != Some(layout) {
-                        target
-                            .set_bounds(layout.bounds(false))
-                            .map_err(|_| Phase::Display)?;
-                    }
-                    if let Some(view) = &old {
-                        view.hide().map_err(|_| Phase::Display)?;
-                        if native::visible_now(view) != Ok(false) {
-                            return Err(Phase::Display);
-                        }
-                    }
-                    if !same {
-                        target.show().map_err(|_| Phase::Display)?;
-                    }
-                    if native::visible_now(&target) != Ok(true) {
-                        return Err(Phase::Display);
-                    }
-                    if host.is_focused().unwrap_or(false) {
-                        let _ = target.set_focus();
-                    }
-                    Ok(Some(layout))
-                };
-                let result = transition();
-                let stale = control.superseded(site);
-                if result.is_err() || stale {
-                    if !same {
-                        let _ = target.hide();
-                    }
-                    if let Some(view) = old {
-                        let _ = view.show();
-                    }
-                }
-                let _ = tx.send((result, stale));
-            })
-            .map_err(|_| Phase::Display)?;
-        let (result, stale) = rx.recv().map_err(|_| Phase::Display)?;
-        if stale {
-            self.tabs[site as usize].as_mut().unwrap().bounds = None;
-            return Ok(());
-        }
-        let Some(layout) = result? else {
-            self.issue = Some((site, Phase::Creating));
-            return Ok(());
-        };
-        self.tabs[site as usize].as_mut().unwrap().bounds = Some(layout);
-        let now = Instant::now();
-        self.idle_at = Some(now + IDLE_DELAY);
-        self.selection.select(site, now);
-        self.active = Some(site);
-        self.restore_on_resize = false;
-        Ok(())
-    }
     fn flush_selection(&mut self) {
-        self.selection.flush(|site| site.save(&self.root).is_ok());
+        self.selection
+            .flush(|site| self.index.persist_selection(&self.root, site, self.deck));
     }
     fn flush_selection_on_exit(&mut self) {
         self.selection
-            .flush_on_exit(|site| site.save(&self.root).is_ok());
+            .flush_on_exit(|site| self.index.persist_selection(&self.root, site, self.deck));
     }
+    fn off_deck(&self, site: Site) -> bool {
+        self.active != Some(site)
+            && !self.deck.contains(site)
+            && self.tab(site).is_some_and(|tab| tab.bounds.is_none())
+    }
+
+    fn release_background(&mut self, site: Site) -> bool {
+        if !self.off_deck(site) || self.control.closed() {
+            return false;
+        }
+        let i = site as usize;
+        let Some(tab) = &self.tabs[i] else {
+            return false;
+        };
+        if tab.phase != Phase::Ready
+            || tab.navigation.is_some()
+            || tab.is_downloading()
+            || !memory::quiet_and_hidden(&tab.view)
+            || tab.is_downloading()
+            || self
+                .control
+                .pending
+                .choice
+                .lock()
+                .unwrap()
+                .is_some_and(|choice| choice.site == site)
+            || tab.view.close().is_err()
+        {
+            return false;
+        }
+        self.tabs[i] = None;
+        true
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
-        self.tabs
-            .iter()
-            .flatten()
-            .filter(|tab| tab.phase == Phase::Loading)
-            .map(|tab| tab.since + LOAD_TIMEOUT)
-            .chain(self.idle_at)
+        let auto = self.index.current().auto_release;
+        Site::ALL
+            .into_iter()
+            .filter_map(|site| {
+                let tab = self.tabs[site as usize].as_ref()?;
+                let load_due = (tab.phase == Phase::Loading).then_some(tab.since + LOAD_TIMEOUT);
+                let mem_due = tab
+                    .memory_step(auto && self.off_deck(site))
+                    .map(|(due, _)| due);
+                match (load_due, mem_due) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            })
             .chain(self.selection.deadline())
+            .chain(self.notifications.deadline())
             .min()
     }
     fn service_timers(&mut self, now: Instant) {
+        self.notifications.service(now);
         let mut changed = false;
         if self.selection.deadline().is_some_and(|due| due <= now) {
             let failed = self.selection.failed();
             self.flush_selection();
             changed = failed != self.selection.failed();
-        }
-        if self.idle_at.is_some_and(|due| due <= now) {
-            self.idle_at = None;
-            let foreground = self.active.filter(|_| {
-                self.panel == Panel::Rail && !self.host.is_minimized().unwrap_or(false)
-            });
-            for site in Site::ALL {
-                if let Some(tab) = &mut self.tabs[site as usize] {
-                    if Some(site) == foreground {
-                        tab.foreground();
-                    } else if !tab.low_memory && tab.phase != Phase::Loading {
-                        tab.low_memory = native::background(&tab.view, true);
-                    }
-                }
-            }
         }
         for tab in self.tabs.iter_mut().flatten() {
             if tab.phase == Phase::Loading && now >= tab.since + LOAD_TIMEOUT {
@@ -495,13 +473,283 @@ impl Manager {
                 } else {
                     Phase::Partial
                 };
-                self.idle_at.get_or_insert(now + IDLE_DELAY);
+                if tab.bounds.is_none() {
+                    tab.reset_hidden_timer(now);
+                }
                 changed = true;
+            }
+        }
+        let auto = self.index.current().auto_release;
+        for site in Site::ALL {
+            let i = site as usize;
+            let eligible = auto && self.off_deck(site);
+            let Some(tab) = &mut self.tabs[i] else {
+                continue;
+            };
+            let Some((due, step)) = tab.memory_step(eligible) else {
+                continue;
+            };
+            if due > now {
+                continue;
+            }
+            tab.defer_until = None;
+            match step {
+                MemoryStage::LowerTarget => {
+                    tab.low_memory = memory::target(&tab.view, true);
+                    tab.stage = MemoryStage::Trim;
+                }
+                MemoryStage::Trim => {
+                    if !tab.is_downloading() && memory::quiet_and_hidden(&tab.view) {
+                        memory::trim_hidden(&tab.view);
+                    }
+                    tab.stage = MemoryStage::Release;
+                }
+                MemoryStage::Release => {
+                    tab.defer_until = Some(now + RECHECK_DELAY);
+                    self.release_background(site);
+                }
             }
         }
         if changed {
             self.publish();
         }
+    }
+    fn update_gates(&self) {
+        for site in Site::ALL {
+            if let Some(tab) = self.tab(site) {
+                tab.gate
+                    .change(self.notifications.permission(&self.index.active, site));
+            }
+        }
+    }
+    fn mail_allowed(&self, workspace: &WorkspaceId) -> bool {
+        *workspace == self.index.active
+            && matches!(self.panel, Panel::Settings | Panel::Mail)
+            && !self.index.current().archived
+    }
+    fn close_webmail_windows(&mut self) {
+        for (_, (win, _profile)) in self.webmail_windows.drain() {
+            let _ = win.close();
+        }
+    }
+    pub(super) fn close_embedded_webmail(&mut self) {
+        if let Some(webmail) = self.embedded_webmail.take() {
+            let _ = webmail.view.close();
+        }
+    }
+    fn resolve_embedded_webmail_url(&self, raw_url: &str) -> Result<tauri::Url, &'static str> {
+        if let Ok(url) = crate::mail_accounts::validate_webmail_url(raw_url) {
+            return Ok(url);
+        }
+        #[cfg(feature = "smoke")]
+        if let Some(port) = std::env::var("SOCIALDECK_LOCAL_PORT")
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+        {
+            let trimmed = raw_url.trim();
+            if !trimmed.chars().any(char::is_control) {
+                if let Ok(url) = tauri::Url::parse(trimmed) {
+                    if url.scheme() == "http"
+                        && url.host_str() == Some("127.0.0.1")
+                        && url.port() == Some(port)
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                    {
+                        return Ok(url);
+                    }
+                }
+            }
+        }
+        Err("invalid_webmail_url")
+    }
+    fn open_embedded_webmail(
+        &mut self,
+        account: &crate::mail::MailAccount,
+        raw_url: &str,
+        top_bar: u32,
+    ) -> Result<(), &'static str> {
+        if self.panel != Panel::Mail
+            || account.scope.workspace_id.as_str() != self.index.active.as_str()
+        {
+            return Err("stale_workspace");
+        }
+        let url = self.resolve_embedded_webmail_url(raw_url)?;
+        let top_bar = top_bar.clamp(36, 160);
+        if let Some(existing) = self.embedded_webmail.as_mut() {
+            if existing.workspace == self.index.active
+                && existing.account_id == account.scope.account_id
+            {
+                existing.top_bar = top_bar;
+                self.place(self.deck, Panel::Mail, true, None)
+                    .map_err(|_| "webmail_display_failed")?;
+                return Ok(());
+            }
+        }
+        self.close_embedded_webmail();
+        let profile = crate::mail_accounts::webmail_profile(&self.root, &account.scope)
+            .map_err(|_| "webmail_storage")?;
+        self.next_instance += 1;
+        let instance = self.next_instance;
+        let allowed_origin = url.origin();
+        let allowed_scheme = url.scheme().to_owned();
+        let builder = WebviewBuilder::new(
+            format!("mail-web-{instance}"),
+            WebviewUrl::External("about:blank".parse().unwrap()),
+        )
+        .data_directory(profile.path.clone())
+        .additional_browser_args(memory::BROWSER_ARGS)
+        .focused(false)
+        .on_navigation(move |target| {
+            target.scheme() == "about"
+                || (target.scheme() == allowed_scheme
+                    && target.username().is_empty()
+                    && target.password().is_none()
+                    && target.origin() == allowed_origin)
+        })
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+        let x = self
+            .host
+            .inner_size()
+            .map_err(|_| "webmail_display_failed")?
+            .width as i32;
+        let view = self
+            .host
+            .add_child(
+                builder,
+                PhysicalPosition::new(x, 0),
+                PhysicalSize::new(1u32, 1u32),
+            )
+            .map_err(|_| "webmail_window_failed")?;
+        if !native::verified(&view, profile.id, false) {
+            let _ = view.close();
+            return Err("webmail_storage");
+        }
+        let lang = self
+            .host
+            .state::<SettingsStore>()
+            .current()
+            .unwrap_or_default()
+            .languages
+            .header(None);
+        let header: native::LanguageHeader = std::sync::Arc::new(std::sync::Mutex::new(lang));
+        if view.hide().is_err()
+            || native::attach_webmail(&view, self.control.tx.clone(), header.clone(), url.clone())
+                .is_err()
+            || view.navigate(url).is_err()
+        {
+            let _ = view.close();
+            return Err("webmail_navigation_failed");
+        }
+        self.embedded_webmail = Some(EmbeddedWebmail {
+            workspace: self.index.active.clone(),
+            account_id: account.scope.account_id.clone(),
+            view,
+            header,
+            top_bar,
+            bounds: None,
+            _profile: profile,
+        });
+        if self.place(self.deck, Panel::Mail, true, None).is_err() {
+            self.close_embedded_webmail();
+            return Err("webmail_display_failed");
+        }
+        Ok(())
+    }
+    #[cfg(not(any(test, feature = "smoke")))]
+    fn open_webmail_window(
+        &mut self,
+        account: &crate::mail::MailAccount,
+        raw_url: &str,
+    ) -> Result<(), &'static str> {
+        let url = crate::mail_accounts::validate_webmail_url(raw_url)
+            .map_err(|_| "invalid_webmail_url")?;
+        let profile = crate::mail_accounts::webmail_profile(&self.root, &account.scope)
+            .map_err(|_| "webmail_storage")?;
+        let label = format!(
+            "webmail-{}-{}",
+            account.scope.workspace_id.as_str(),
+            account.scope.account_id.as_str()
+        );
+        if let Some((existing, _)) = self.webmail_windows.get(&label) {
+            if existing.is_visible().is_ok() {
+                let _ = existing.unminimize();
+                let _ = existing.show();
+                let _ = existing.set_focus();
+                return Ok(());
+            }
+            self.webmail_windows.remove(&label);
+        }
+        let app = self.host.app_handle();
+        let title = format!("SocialDeck · {}", account.display_name);
+        let win = tauri::window::WindowBuilder::new(app, &label)
+            .title(title)
+            .inner_size(1100., 760.)
+            .min_inner_size(720., 520.)
+            .center()
+            .build()
+            .map_err(|_| "webmail_window_failed")?;
+        let size = win.inner_size().map_err(|_| "webmail_window_failed")?;
+        let allowed_origin = url.origin();
+        let view_label = format!("{label}-view");
+        let builder = WebviewBuilder::new(
+            view_label,
+            WebviewUrl::External("about:blank".parse().unwrap()),
+        )
+        .data_directory(profile.path.clone())
+        .additional_browser_args(memory::BROWSER_ARGS)
+        .on_navigation(move |target| {
+            target.scheme() == "about"
+                || (target.scheme() == "https"
+                    && target.username().is_empty()
+                    && target.password().is_none()
+                    && target.origin() == allowed_origin)
+        })
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+        let view = win
+            .add_child(builder, PhysicalPosition::new(0, 0), size)
+            .map_err(|_| {
+                let _ = win.close();
+                "webmail_window_failed"
+            })?;
+        if !native::verified(&view, profile.id, false) {
+            let _ = view.close();
+            let _ = win.close();
+            return Err("webmail_storage");
+        }
+        let resized_view = view.clone();
+        let resized_win = win.clone();
+        win.on_window_event(move |ev| {
+            if matches!(
+                ev,
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                if let Ok(next) = resized_win.inner_size() {
+                    let _ = resized_view.set_bounds(tauri::Rect {
+                        position: PhysicalPosition::new(0, 0).into(),
+                        size: next.into(),
+                    });
+                }
+            }
+        });
+        if view.navigate(url).is_err() {
+            let _ = view.close();
+            let _ = win.close();
+            return Err("webmail_navigation_failed");
+        }
+        self.webmail_windows.insert(label, (win, profile));
+        Ok(())
+    }
+    #[cfg(any(test, feature = "smoke"))]
+    fn open_webmail_window(
+        &mut self,
+        account: &crate::mail::MailAccount,
+        raw_url: &str,
+    ) -> Result<(), &'static str> {
+        let _ = crate::mail_accounts::validate_webmail_url(raw_url)
+            .map_err(|_| "invalid_webmail_url")?;
+        let _ = crate::mail_accounts::webmail_profile(&self.root, &account.scope)
+            .map_err(|_| "webmail_storage")?;
+        Ok(())
     }
     pub fn run(mut self, rx: Receiver<Event>) {
         while !self.control.closed() {
@@ -526,7 +774,7 @@ impl Manager {
                     self.published = None;
                     self.updates = Some(updates);
                     if initial {
-                        let _ = self.control.choose(Site::restore(&self.root), false);
+                        let _ = self.control.choose(self.deck.focused(), false);
                     }
                 }
                 Event::Select => {
@@ -537,18 +785,335 @@ impl Manager {
                         }
                     }
                 }
-                Event::Browser(site, id, signal) => {
+                Event::Deck(workspace, active, action, reply) => {
+                    let result = if workspace != self.index.active
+                        || self.panel != Panel::Rail
+                        || self.active != active
+                    {
+                        Err("stale_deck")
+                    } else {
+                        self.deck_action(action)
+                    };
+                    self.publish();
+                    let _ = reply.send(result);
+                    continue;
+                }
+                Event::Workspace(action, reply) => {
+                    let old = self.index.active.clone();
+                    let result = self.workspace(action);
+                    if self.index.active != old {
+                        self.mail_epoch += 1;
+                        self.close_webmail_windows();
+                        self.close_embedded_webmail();
+                        self.notifications = crate::notifications::Hub::new(
+                            &self.root,
+                            &self.index.active,
+                            self.control.tx.clone(),
+                        );
+                        self.update_gates();
+                    }
+                    self.publish();
+                    let _ = reply.send(result);
+                    continue;
+                }
+                Event::WebNotice(workspace, site, id, event) => {
+                    if workspace == self.index.active
+                        && self
+                            .tab(site)
+                            .is_some_and(|tab| tab.instance == id && tab.gate.accepts(&event))
+                    {
+                        self.notifications.web_event(site, event);
+                    }
+                    continue;
+                }
+                Event::MailProgress(progress) => {
+                    self.notifications.progress(progress);
+                    continue;
+                }
+                Event::Notifications(workspace, action, reply) => {
+                    if !self.mail_allowed(&workspace) {
+                        let _ = reply.send(Err("stale_workspace"));
+                        continue;
+                    }
+                    let mut result = self.notifications.action(action);
+                    self.update_gates();
+                    if let Ok(status) = &mut result {
+                        for site in Site::ALL {
+                            if let Some(tab) = self.tab(site) {
+                                status.web[site as usize] = tab.gate.state();
+                            }
+                        }
+                    }
+                    let _ = reply.send(result);
+                    continue;
+                }
+                Event::MailAccounts(workspace, action, reply) => {
+                    use crate::mail_accounts::{self, Action};
+                    if !self.mail_allowed(&workspace) {
+                        let _ = reply.send(Err("stale_workspace"));
+                        continue;
+                    }
+                    if matches!(
+                        *action,
+                        Action::Discover { .. }
+                            | Action::TestConnection { .. }
+                            | Action::OAuthStart { .. }
+                            | Action::OAuthReauthorize { .. }
+                    ) {
+                        let tx = self.control.tx.clone();
+                        let root = self.root.clone();
+                        let epoch = self.mail_epoch;
+                        std::thread::spawn(move || {
+                            let result = mail_accounts::apply(&root, workspace.as_str(), *action)
+                                .map_err(|_| "mail_action_failed");
+                            let _ = tx.send(Event::MailResult(
+                                workspace,
+                                epoch,
+                                Box::new(result),
+                                reply,
+                            ));
+                        });
+                    } else {
+                        let open_id = if let Action::OpenWebmail { account_id } = &*action {
+                            Some(account_id.clone())
+                        } else {
+                            None
+                        };
+                        if let Action::Delete {
+                            account_id,
+                            confirmed: true,
+                        } = &*action
+                        {
+                            self.notifications.stop_account(account_id);
+                            if self
+                                .embedded_webmail
+                                .as_ref()
+                                .is_some_and(|w| w.account_id == *account_id)
+                            {
+                                self.close_embedded_webmail();
+                            }
+                            let key =
+                                format!("webmail-{}-{}", workspace.as_str(), account_id.as_str());
+                            if let Some((win, _)) = self.webmail_windows.remove(&key) {
+                                let _ = win.close();
+                            }
+                        }
+                        let changed = !matches!(*action, Action::List | Action::OpenWebmail { .. });
+                        let result = mail_accounts::apply(&self.root, workspace.as_str(), *action)
+                            .map_err(|_| "mail_action_failed");
+                        let result = match (result, open_id) {
+                            (Ok(state), Some(target_id)) => {
+                                let target = state
+                                    .accounts
+                                    .iter()
+                                    .find(|a| a.scope.account_id == target_id);
+                                match target {
+                                    Some(acc) => match &acc.connection {
+                                        crate::mail::MailConnection::Web { url: Some(raw) } => {
+                                            self.open_webmail_window(acc, raw).map(|()| state)
+                                        }
+                                        _ => Err("invalid_webmail_url"),
+                                    },
+                                    None => Err("mail_action_failed"),
+                                }
+                            }
+                            (other, _) => other,
+                        };
+                        if changed {
+                            self.notifications.accounts_changed();
+                        }
+                        let _ = reply.send(result);
+                    }
+                    continue;
+                }
+                Event::MailResult(workspace, epoch, result, reply) => {
+                    let _ = reply.send(
+                        if self.mail_allowed(&workspace) && self.mail_epoch == epoch {
+                            *result
+                        } else {
+                            Err("stale_workspace")
+                        },
+                    );
+                    self.notifications.accounts_changed();
+                    continue;
+                }
+                Event::MailWorkspace(workspace, action, reply) => {
+                    use crate::mail_workspace::{self, Action};
+                    if !self.mail_allowed(&workspace) {
+                        let _ = reply.send(Err("stale_workspace"));
+                        continue;
+                    }
+                    match *action {
+                        Action::CloseEmbeddedWebmail => {
+                            self.close_embedded_webmail();
+                            let _ =
+                                reply.send(Ok(mail_workspace::Response::empty(workspace.as_str())));
+                        }
+                        Action::OpenEmbeddedWebmail {
+                            account_id,
+                            top_bar_px,
+                        } => {
+                            let result = (|| -> Result<mail_workspace::Response, &'static str> {
+                                if self.panel != Panel::Mail {
+                                    return Err("mail_panel_required");
+                                }
+                                let ws: crate::mail::MailWorkspaceId = workspace
+                                    .as_str()
+                                    .to_owned()
+                                    .try_into()
+                                    .map_err(|_| "stale_workspace")?;
+                                let scope = crate::mail::AccountScope {
+                                    workspace_id: ws,
+                                    account_id: account_id.clone(),
+                                };
+                                let index = crate::mail_accounts::open_production_index(&self.root)
+                                    .map_err(|_| "mail_action_failed")?;
+                                let acc = index
+                                    .get_account(&scope)
+                                    .map_err(|_| "mail_action_failed")?
+                                    .ok_or("mail_action_failed")?;
+                                let crate::mail::MailConnection::Web { url: Some(raw) } =
+                                    &acc.connection
+                                else {
+                                    return Err("invalid_webmail_url");
+                                };
+                                self.open_embedded_webmail(
+                                    &acc,
+                                    raw,
+                                    top_bar_px.unwrap_or(mail_workspace::DEFAULT_MAIL_TOP_BAR_PX),
+                                )?;
+                                let mut res = mail_workspace::Response::empty(workspace.as_str());
+                                res.account_id = Some(account_id.clone());
+                                res.embedded_webmail_account_id = Some(account_id);
+                                Ok(res)
+                            })();
+                            let _ = reply.send(result);
+                        }
+                        Action::DetachWebmail { account_id } => {
+                            let result = (|| -> Result<mail_workspace::Response, &'static str> {
+                                let ws: crate::mail::MailWorkspaceId = workspace
+                                    .as_str()
+                                    .to_owned()
+                                    .try_into()
+                                    .map_err(|_| "stale_workspace")?;
+                                let scope = crate::mail::AccountScope {
+                                    workspace_id: ws,
+                                    account_id: account_id.clone(),
+                                };
+                                let index = crate::mail_accounts::open_production_index(&self.root)
+                                    .map_err(|_| "mail_action_failed")?;
+                                let acc = index
+                                    .get_account(&scope)
+                                    .map_err(|_| "mail_action_failed")?
+                                    .ok_or("mail_action_failed")?;
+                                let crate::mail::MailConnection::Web { url: Some(raw) } =
+                                    &acc.connection
+                                else {
+                                    return Err("invalid_webmail_url");
+                                };
+                                if self
+                                    .embedded_webmail
+                                    .as_ref()
+                                    .is_some_and(|w| w.account_id == account_id)
+                                {
+                                    self.close_embedded_webmail();
+                                }
+                                self.open_webmail_window(&acc, raw)?;
+                                let mut res = mail_workspace::Response::empty(workspace.as_str());
+                                res.account_id = Some(account_id);
+                                Ok(res)
+                            })();
+                            let _ = reply.send(result);
+                        }
+                        action if mail_workspace::is_remote(&action) => {
+                            let tx = self.control.tx.clone();
+                            let root = self.root.clone();
+                            let epoch = self.mail_epoch;
+                            std::thread::spawn(move || {
+                                let result =
+                                    mail_workspace::apply_remote(&root, workspace.as_str(), action)
+                                        .map_err(|_| "mail_action_failed");
+                                let _ = tx.send(Event::MailWorkspaceResult(
+                                    workspace,
+                                    epoch,
+                                    Box::new(result),
+                                    reply,
+                                ));
+                            });
+                        }
+                        action => {
+                            let result = mail_workspace::apply_local(
+                                &self.root,
+                                workspace.as_str(),
+                                &action,
+                            )
+                            .map_err(|_| "mail_action_failed");
+                            let _ = reply.send(result);
+                        }
+                    }
+                    continue;
+                }
+                Event::MailWorkspaceResult(workspace, epoch, result, reply) => {
+                    let _ = reply.send(
+                        if self.mail_allowed(&workspace) && self.mail_epoch == epoch {
+                            *result
+                        } else {
+                            Err("stale_workspace")
+                        },
+                    );
+                    continue;
+                }
+                Event::WebmailShortcut(site) => {
+                    if self.panel == Panel::Mail {
+                        let _ = self.control.choose(site, false);
+                    }
+                    continue;
+                }
+                Event::WebmailExternal(url) => {
+                    crate::transfers::external(&self.host, &url);
+                    continue;
+                }
+                Event::ExternalLink(url) => {
+                    crate::transfers::external(&self.host, &url);
+                    continue;
+                }
+                Event::Snippets(workspace, action, reply) => {
+                    let result = self.snippets(workspace, action);
+                    let _ = reply.send(result);
+                    continue;
+                }
+                Event::Browser(workspace, site, id, signal) => {
+                    if self.index.active != workspace {
+                        continue;
+                    }
                     let Some(tab) = self.tabs[site as usize]
                         .as_mut()
                         .filter(|t| t.instance == id)
                     else {
                         continue;
                     };
-                    tab.observe(site, signal);
-                    if self.active != Some(site) && tab.phase != Phase::Loading && !tab.low_memory {
-                        self.idle_at = Some(Instant::now() + IDLE_DELAY);
+                    match signal {
+                        Signal::Focus
+                        | Signal::Shortcut(_)
+                        | Signal::OpenMail
+                        | Signal::Command(_)
+                        | Signal::External(_) => {
+                            if self.panel != Panel::Rail || tab.bounds.is_none() {
+                                continue;
+                            }
+                            self.browser_action(site, signal);
+                            self.publish();
+                            continue;
+                        }
+                        _ => {
+                            let was_loading = tab.phase == Phase::Loading;
+                            tab.observe(site, signal);
+                            if was_loading && tab.phase != Phase::Loading && tab.bounds.is_none() {
+                                tab.reset_hidden_timer(Instant::now());
+                            }
+                        }
                     }
-                    if self.active != Some(site) {
+                    if !self.deck.contains(site) {
                         continue;
                     }
                 }
@@ -558,6 +1123,7 @@ impl Manager {
                         .resizing
                         .store(false, Ordering::Release);
                     self.resize();
+                    self.publish();
                     if self.panel == Panel::Rail {
                         if let Some((site, Phase::Creating)) = self.issue {
                             if self.layout().is_some() && !self.control.superseded(site) {
@@ -577,6 +1143,26 @@ impl Manager {
                     continue;
                 }
                 Event::CloseSettings(reply) => {
+                    self.mail_epoch += 1;
+                    let result = self.show_rail();
+                    let succeeded = result.is_ok();
+                    let _ = reply.send(result);
+                    if succeeded {
+                        self.publish();
+                    }
+                    continue;
+                }
+                Event::OpenMail(reply) => {
+                    let result = self.show_mail();
+                    let succeeded = result.is_ok();
+                    let _ = reply.send(result);
+                    if succeeded {
+                        self.publish();
+                    }
+                    continue;
+                }
+                Event::CloseMail(reply) => {
+                    self.mail_epoch += 1;
                     let result = self.show_rail();
                     let succeeded = result.is_ok();
                     let _ = reply.send(result);
@@ -595,6 +1181,8 @@ impl Manager {
             self.publish();
         }
         self.flush_selection_on_exit();
+        self.close_webmail_windows();
+        self.close_embedded_webmail();
         for tab in self.tabs.into_iter().flatten() {
             let _ = tab.view.close();
         }

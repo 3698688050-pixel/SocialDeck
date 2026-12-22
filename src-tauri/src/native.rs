@@ -7,14 +7,116 @@ use webview2_com::{
 };
 use windows_core::Interface;
 
+pub fn verified(view: &View, expected: crate::storage::Identity, inline: bool) -> bool {
+    let (tx, rx) = mpsc::channel();
+    if view
+        .with_webview(move |native| {
+            // Environment7 returns a CoTaskMem-allocated string on the owning UI thread.
+            let folder = || -> windows_core::Result<String> {
+                unsafe {
+                    let env = native.environment().cast::<ICoreWebView2Environment7>()?;
+                    let mut path = windows_core::PWSTR::null();
+                    env.UserDataFolder(&mut path)?;
+                    Ok(webview2_com::take_pwstr(path))
+                }
+            };
+            let _ =
+                tx.send(folder().is_ok_and(|path| expected.matches(std::path::Path::new(&path))));
+        })
+        .is_err()
+    {
+        return false;
+    }
+    if inline {
+        rx.try_recv() == Ok(true)
+    } else {
+        rx.recv_timeout(Duration::from_secs(8)) == Ok(true)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Signal {
+    Focus,
+    Shortcut(Site),
+    OpenMail,
+    Command(crate::deck::Action),
+    History(bool, bool),
+    External(tauri::Url),
     Started(u64),
     Document(u64),
     Completed(u64, bool, i32, i32),
     Gone,
     Unresponsive,
     Blocked(String),
+}
+
+fn key_signal(key: u32, ctrl: bool, alt: bool, shift: bool) -> Option<Signal> {
+    if shift {
+        return None;
+    }
+    if ctrl && !alt {
+        if (0x31..=0x34).contains(&key) {
+            return Some(Signal::Shortcut(Site::ALL[(key - 0x31) as usize]));
+        }
+        if key == 0x35 {
+            return Some(Signal::OpenMail);
+        }
+        if key == 0x52 {
+            return Some(Signal::Command(crate::deck::Action::Reload));
+        }
+    } else if alt && !ctrl {
+        return match key {
+            0x25 => Some(Signal::Command(crate::deck::Action::Back)),
+            0x27 => Some(Signal::Command(crate::deck::Action::Forward)),
+            0x24 => Some(Signal::Command(crate::deck::Action::Home)),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn is_key_down(kind: COREWEBVIEW2_KEY_EVENT_KIND) -> bool {
+    kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+        || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+}
+
+fn external_uri(raw: String, site: Site) -> Option<Signal> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let url = tauri::Url::parse(&raw).ok()?;
+    (url.scheme() == "https"
+        && !site.allows(&url)
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(Signal::External(url))
+}
+
+pub fn navigate(view: &View, site: Site, action: crate::deck::Action) -> Result<(), ()> {
+    use crate::deck::Action;
+    if action == Action::Home {
+        let home = site.home();
+        #[cfg(feature = "smoke")]
+        let home = crate::smoke::local_url(site).unwrap_or(home);
+        return view.navigate(home).map_err(|_| ());
+    }
+    let (tx, rx) = mpsc::channel();
+    view.with_webview(move |native| {
+        let go = || -> windows_core::Result<()> {
+            unsafe {
+                let core = native.controller().CoreWebView2()?;
+                match action {
+                    Action::Back => core.GoBack(),
+                    Action::Forward => core.GoForward(),
+                    Action::Reload => core.Reload(),
+                    _ => unreachable!(),
+                }
+            }
+        };
+        let _ = tx.send(go().map_err(|_| ()));
+    })
+    .map_err(|_| ())?;
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|_| ())?
 }
 
 pub fn classify_process_failure(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> Option<Signal> {
@@ -27,13 +129,28 @@ pub fn classify_process_failure(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> Optio
 }
 
 // Keep COM interfaces on the UI thread. Only small value types leave the callbacks.
-pub fn attach(view: &View, site: Site, instance: u64, tx: Sender<Event>) -> Result<(), ()> {
+pub type LanguageHeader = std::sync::Arc<std::sync::Mutex<Option<&'static str>>>;
+pub fn attach(
+    view: &View,
+    workspace: crate::workspace::WorkspaceId,
+    site: Site,
+    instance: u64,
+    tx: Sender<Event>,
+    header: LanguageHeader,
+    gate: crate::notifications::web::Gate,
+) -> Result<(), ()> {
     let (done, result) = mpsc::channel();
     view.with_webview(move |native| {
+        let notify = tx.clone();
+        let scope = workspace.clone();
         let send = move |signal| {
-            let _ = tx.send(Event::Browser(site, instance, signal));
+            let _ = tx.send(Event::Browser(workspace.clone(), site, instance, signal));
         };
         let start = send.clone();
+        let focus = send.clone();
+        let keys = send.clone();
+        let history = send.clone();
+        let popup = send.clone();
         let document = send.clone();
         let complete = send.clone();
         // SAFETY: the controller belongs to this thread. WebView2 owns the handlers
@@ -41,13 +158,131 @@ pub fn attach(view: &View, site: Site, instance: u64, tx: Sender<Event>) -> Resu
         let install = || -> windows_core::Result<()> {
             unsafe {
                 let core = native.controller().CoreWebView2()?;
+                crate::notifications::web::install(&core, site, gate, move |notice| {
+                    let _ = notify.send(Event::WebNotice(scope.clone(), site, instance, notice));
+                });
                 let mut token = 0;
+                native.controller().add_GotFocus(
+                    &webview2_com::FocusChangedEventHandler::create(Box::new(move |_, _| {
+                        focus(Signal::Focus);
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+                native.controller().add_AcceleratorKeyPressed(
+                    &webview2_com::AcceleratorKeyPressedEventHandler::create(Box::new(
+                        move |_, args| {
+                            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                                GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+                            };
+                            if let Some(a) = args {
+                                let mut kind = Default::default();
+                                a.KeyEventKind(&mut kind)?;
+                                if is_key_down(kind) {
+                                    let mut status = Default::default();
+                                    a.PhysicalKeyStatus(&mut status)?;
+                                    if status.WasKeyDown.as_bool() {
+                                        return Ok(());
+                                    }
+                                    let mut key = 0;
+                                    a.VirtualKey(&mut key)?;
+                                    let held = |vk: u16| GetKeyState(i32::from(vk)) < 0;
+                                    if let Some(signal) = key_signal(
+                                        key,
+                                        held(VK_CONTROL),
+                                        held(VK_MENU),
+                                        held(VK_SHIFT),
+                                    ) {
+                                        a.SetHandled(true)?;
+                                        keys(signal);
+                                    }
+                                }
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )?;
+                core.add_HistoryChanged(
+                    &webview2_com::HistoryChangedEventHandler::create(Box::new(
+                        move |sender, _| {
+                            if let Some(sender) = sender {
+                                let mut back = Default::default();
+                                let mut forward = Default::default();
+                                sender.CanGoBack(&mut back)?;
+                                sender.CanGoForward(&mut forward)?;
+                                history(Signal::History(back.as_bool(), forward.as_bool()));
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )?;
+                core.add_NewWindowRequested(
+                    &webview2_com::NewWindowRequestedEventHandler::create(Box::new(
+                        move |_, args| {
+                            if let Some(a) = args {
+                                a.SetHandled(true)?;
+                                let mut user = Default::default();
+                                a.IsUserInitiated(&mut user)?;
+                                if user.as_bool() {
+                                    let mut uri = windows_core::PWSTR::null();
+                                    a.Uri(&mut uri)?;
+                                    if let Some(event) =
+                                        external_uri(webview2_com::take_pwstr(uri), site)
+                                    {
+                                        popup(event);
+                                    }
+                                }
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )?;
+                // Wry 0.57.3 sets the environment language to the Windows UI locale.
+                // Keep the request preference scoped to this controller, including reloads.
+                core.AddWebResourceRequestedFilter(
+                    windows_core::w!("*"),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                )?;
+                core.add_WebResourceRequested(
+                    &webview2_com::WebResourceRequestedEventHandler::create(Box::new(
+                        move |_, args| {
+                            let language = *header.lock().unwrap();
+                            if let (Some(args), Some(value)) = (args, language) {
+                                args.Request()?.Headers()?.SetHeader(
+                                    windows_core::w!("Accept-Language"),
+                                    &windows_core::HSTRING::from(value),
+                                )?;
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )?;
                 core.add_NavigationStarting(
                     &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                         if let Some(a) = args {
                             let mut cancelled = Default::default();
                             a.Cancel(&mut cancelled)?;
-                            if !cancelled.as_bool() {
+                            if cancelled.as_bool() {
+                                // Wry already denied the foreign origin. Only an explicit
+                                // user navigation is eligible for the OS confirmation.
+                                let mut user = Default::default();
+                                let mut redirected = Default::default();
+                                a.IsUserInitiated(&mut user)?;
+                                a.IsRedirected(&mut redirected)?;
+                                if user.as_bool() && !redirected.as_bool() {
+                                    let mut uri = windows_core::PWSTR::null();
+                                    a.Uri(&mut uri)?;
+                                    if let Some(event) =
+                                        external_uri(webview2_com::take_pwstr(uri), site)
+                                    {
+                                        start(event);
+                                    }
+                                }
+                            } else {
                                 let mut id = 0;
                                 a.NavigationId(&mut id)?;
                                 start(Signal::Started(id));
@@ -111,37 +346,114 @@ pub fn attach(view: &View, site: Site, instance: u64, tx: Sender<Event>) -> Resu
         .map_err(|_| ())?
 }
 
-// Target the documented low-memory mode only for background pages. It does
-// not suspend the page. Older runtimes keep their default behaviour.
-pub fn background(view: &View, low: bool) -> bool {
-    let (tx, rx) = mpsc::channel();
-    let requested = if low {
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-    } else {
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-    };
-    if view
-        .with_webview(move |native| {
-            let apply = || -> windows_core::Result<bool> {
-                // SAFETY: the COM calls stay on the UI thread, with no retained handles.
-                unsafe {
-                    let core = native
-                        .controller()
-                        .CoreWebView2()?
-                        .cast::<ICoreWebView2_19>()?;
-                    core.SetMemoryUsageTargetLevel(requested)?;
-                    let mut actual = Default::default();
-                    core.MemoryUsageTargetLevel(&mut actual)?;
-                    Ok(actual == requested)
-                }
-            };
-            let _ = tx.send(apply().unwrap_or(false));
-        })
-        .is_err()
-    {
-        return false;
-    }
-    rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+/// Attaches language header, Ctrl+1..4 return shortcuts, and safe external link
+/// interception to an embedded isolated webmail WebView2 child.
+pub fn attach_webmail(
+    view: &View,
+    tx: Sender<Event>,
+    header: LanguageHeader,
+    allowed_origin: tauri::Url,
+) -> Result<(), ()> {
+    let (done, result) = mpsc::channel();
+    view.with_webview(move |native| {
+        let keys_tx = tx.clone();
+        let popup_tx = tx.clone();
+        let nav_origin = allowed_origin.origin();
+        let install = || -> windows_core::Result<()> {
+            unsafe {
+                let core = native.controller().CoreWebView2()?;
+                let mut token = 0;
+                native.controller().add_AcceleratorKeyPressed(
+                    &webview2_com::AcceleratorKeyPressedEventHandler::create(Box::new(
+                        move |_, args| {
+                            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                                GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+                            };
+                            if let Some(a) = args {
+                                let mut kind = Default::default();
+                                a.KeyEventKind(&mut kind)?;
+                                if is_key_down(kind) {
+                                    let mut status = Default::default();
+                                    a.PhysicalKeyStatus(&mut status)?;
+                                    if status.WasKeyDown.as_bool() {
+                                        return Ok(());
+                                    }
+                                    let mut key = 0;
+                                    a.VirtualKey(&mut key)?;
+                                    let held = |vk: u16| GetKeyState(i32::from(vk)) < 0;
+                                    if let Some(Signal::Shortcut(site)) = key_signal(
+                                        key,
+                                        held(VK_CONTROL),
+                                        held(VK_MENU),
+                                        held(VK_SHIFT),
+                                    ) {
+                                        a.SetHandled(true)?;
+                                        let _ = keys_tx.send(Event::WebmailShortcut(site));
+                                    }
+                                }
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )?;
+                core.add_NewWindowRequested(
+                    &webview2_com::NewWindowRequestedEventHandler::create(Box::new(
+                        move |_, args| {
+                            if let Some(a) = args {
+                                a.SetHandled(true)?;
+                                let mut user = Default::default();
+                                a.IsUserInitiated(&mut user)?;
+                                if user.as_bool() {
+                                    let mut uri = windows_core::PWSTR::null();
+                                    a.Uri(&mut uri)?;
+                                    let raw = webview2_com::take_pwstr(uri);
+                                    if !raw.chars().any(char::is_control) {
+                                        if let Ok(url) = tauri::Url::parse(&raw) {
+                                            if url.scheme() == "https"
+                                                && url.origin() != nav_origin
+                                                && url.username().is_empty()
+                                                && url.password().is_none()
+                                            {
+                                                let _ = popup_tx.send(Event::WebmailExternal(url));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )?;
+                core.AddWebResourceRequestedFilter(
+                    windows_core::w!("*"),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                )?;
+                core.add_WebResourceRequested(
+                    &webview2_com::WebResourceRequestedEventHandler::create(Box::new(
+                        move |_, args| {
+                            let language = *header.lock().unwrap();
+                            if let (Some(args), Some(value)) = (args, language) {
+                                args.Request()?.Headers()?.SetHeader(
+                                    windows_core::w!("Accept-Language"),
+                                    &windows_core::HSTRING::from(value),
+                                )?;
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )?;
+                Ok(())
+            }
+        };
+        let _ = done.send(install().map_err(|_| ()));
+    })
+    .map_err(|_| ())?;
+    result
+        .recv_timeout(Duration::from_secs(8))
+        .map_err(|_| ())?
 }
 
 fn request_visibility(view: &View) -> Result<mpsc::Receiver<Result<bool, ()>>, ()> {
@@ -158,6 +470,7 @@ fn request_visibility(view: &View) -> Result<mpsc::Receiver<Result<bool, ()>>, (
     Ok(rx)
 }
 
+#[cfg(feature = "smoke")]
 pub fn visible(view: &View) -> Result<bool, ()> {
     request_visibility(view)?
         .recv_timeout(Duration::from_secs(5))
@@ -172,6 +485,60 @@ pub fn visible_now(view: &View) -> Result<bool, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_shortcuts_and_external_origins() {
+        for (i, site) in Site::ALL.into_iter().enumerate() {
+            assert_eq!(
+                key_signal(49 + i as u32, true, false, false),
+                Some(Signal::Shortcut(site))
+            );
+        }
+        assert_eq!(
+            key_signal(0x52, true, false, false),
+            Some(Signal::Command(crate::deck::Action::Reload))
+        );
+        assert_eq!(
+            key_signal(0x25, false, true, false),
+            Some(Signal::Command(crate::deck::Action::Back))
+        );
+        assert_eq!(
+            key_signal(0x27, false, true, false),
+            Some(Signal::Command(crate::deck::Action::Forward))
+        );
+        assert_eq!(
+            key_signal(0x24, false, true, false),
+            Some(Signal::Command(crate::deck::Action::Home))
+        );
+        assert_eq!(key_signal(0x35, true, false, false), Some(Signal::OpenMail));
+        assert!(is_key_down(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN));
+        assert!(is_key_down(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN));
+        assert!(!is_key_down(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP));
+        for args in [
+            (48, true, false, false),
+            (54, true, false, false),
+            (53, true, true, false),
+            (53, true, false, true),
+            (49, false, false, false),
+            (49, true, true, false),
+            (49, true, false, true),
+            (0x25, true, false, false),
+            (0x24, false, false, false),
+            (0x52, false, true, false),
+        ] {
+            assert!(key_signal(args.0, args.1, args.2, args.3).is_none());
+        }
+        for raw in [
+            "https://x.com/",
+            "http://example.org",
+            "javascript:void(0)",
+            "https://name@example.org",
+            "https://example.org/\n",
+        ] {
+            assert!(external_uri(raw.into(), Site::X).is_none());
+        }
+        assert!(external_uri("https://example.org/".into(), Site::X).is_some());
+    }
 
     #[test]
     fn maps_process_failure_kinds_to_signals() {

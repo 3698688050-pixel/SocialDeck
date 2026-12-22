@@ -7,9 +7,18 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'",
-      "capabilities": [{"identifier":"local-shell", "webviews":["shell"], "permissions":["allow-connect", "allow-select-site", "allow-retry-site", "allow-open-settings", "allow-close-settings", "allow-get-preferences", "allow-save-preferences"]}]
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; media-src 'self' data: blob:; object-src 'none'; frame-src 'none'; base-uri 'none'",
+      "capabilities": [{"identifier":"local-shell", "webviews":["shell"], "permissions":["allow-connect", "allow-select-site", "allow-retry-site", "allow-open-settings", "allow-close-settings", "allow-get-preferences", "allow-save-preferences", "allow-workspace-action", "allow-deck-action", "allow-snippets-action", "allow-copy-text", "allow-mail-accounts-action", "allow-notification-action", "allow-open-mail", "allow-close-mail", "allow-open-external-link", "allow-mail-workspace-action"]}]
     }
   },
-  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
 }

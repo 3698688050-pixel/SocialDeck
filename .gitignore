@@ -8,6 +8,10 @@
 *.log
 # Local runtime, credentials and generated release packages must not be committed.
 /profiles/
+/workspaces/
+/mail/
+*.sqlite3
+*.sqlite3-*
 /.env
 /.env.*
 *.pem

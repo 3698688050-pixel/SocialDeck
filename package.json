@@ -9,14 +9,16 @@
     "test:perf": "pnpm run build && cargo build --manifest-path src-tauri/Cargo.toml --release --locked --features smoke --target-dir src-tauri/target && pwsh -NoProfile -File tests/performance.ps1",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml --lib --release --offline --target-dir src-tauri/target",
     "test:window": "pnpm run build && cargo test --manifest-path src-tauri/Cargo.toml --release --locked --features smoke --target-dir src-tauri/target --test window -- --nocapture",
-    "desktop": "pnpm run build && cargo build --manifest-path src-tauri/Cargo.toml --locked --release --target-dir src-tauri/target && node -e \"require('node:fs').copyFileSync('src-tauri/target/release/socialdeck.exe','SocialDeck.exe')\""
+    "desktop": "pnpm run build && cargo build --manifest-path src-tauri/Cargo.toml --locked --release --target-dir src-tauri/target && node -e \"require('node:fs').copyFileSync('src-tauri/target/release/socialdeck.exe','SocialDeck.exe')\"",
+    "bundle:nsis": "tauri build --bundles nsis"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.9.0",
+    "@tauri-apps/api": "2.12.5",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.12.6",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@types/react": "^19.2.0",

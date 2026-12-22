@@ -22,11 +22,32 @@ beforeEach(() => {
 });
 
 describe('设置页面', () => {
+  it('requires confirmation to release sites and persists only a confirmed preference', async () => {
+    const bridge = new FakeBridge();
+    await openSettings(bridge);
+    const toggle = screen.getByRole('checkbox', {name: /自动释放/});
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    expect(screen.getByRole('alert')).toHaveTextContent('草稿');
+    fireEvent.click(screen.getByRole('button', {name: '取消'}));
+    expect(bridge.calls).not.toContain('workspace:autoRelease');
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', {name: '确认开启'}));
+    await waitFor(() => expect(toggle).toBeChecked());
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    fireEvent.click(screen.getByRole('button', {name: '立即释放后台站点'}));
+    expect(bridge.calls).not.toContain('workspace:releaseBackground');
+    fireEvent.click(screen.getByRole('button', {name: '确认释放'}));
+    await screen.findByText('没有可释放的后台站点');
+    expect(bridge.calls).toContain('workspace:releaseBackground');
+  });
+
   it('loads the saved theme, options and active platform', async () => {
     const bridge = new FakeBridge();
     await openSettings(bridge);
 
-    expect(document.documentElement.dataset.theme).toBe('dark');
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'));
     expect(screen.getByRole('radio', { name: /深色/ })).toBeChecked();
     expect(screen.getByRole('radio', { name: /浅色/ })).not.toBeChecked();
     expect(screen.getByRole('radio', { name: /跟随系统/ })).not.toBeChecked();
@@ -61,7 +82,7 @@ describe('设置页面', () => {
         '保存失败，已恢复原主题。请重试。',
       ),
     );
-    expect(document.documentElement.dataset.theme).toBe('dark');
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'));
     expect(screen.getByRole('radio', { name: /深色/ })).toBeChecked();
     expect(bridge.preferences.theme).toBe('dark');
 
@@ -169,7 +190,8 @@ describe('侧栏状态', () => {
     bridge.preferences = { theme: 'light' };
     render(<App bridge={bridge} />);
     await waitFor(() => expect(document.documentElement.dataset.theme).toBe('light'));
-    expect(bridge.calls).toEqual(['connect']);
+    expect(bridge.calls).toEqual(['connect', 'workspace:list']);
+    expect(bridge.calls).not.toContain('get_preferences');
   });
 
   it('keeps active highlighted while target loads, then retries only the target', async () => {
@@ -199,7 +221,7 @@ describe('侧栏状态', () => {
     await screen.findByText('加载失败');
     expect(screen.getByText(/已拦截 · accounts\.google\.com/)).toBeInTheDocument();
     expect(screen.getByText('未保存选择')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /重试/ }));
+    fireEvent.click(within(screen.getByRole('complementary')).getByRole('button', { name: /重试/ }));
     expect(bridge.calls).toContain('retry_site:x');
     expect(screen.getByRole('button', { name: '设置' })).toBeEnabled();
   });
@@ -223,7 +245,87 @@ describe('侧栏状态', () => {
     );
     const label = await screen.findByText('页面无响应');
     expect(label).toHaveClass('warn');
-    fireEvent.click(screen.getByRole('button', { name: /重试/ }));
+    fireEvent.click(within(screen.getByRole('complementary')).getByRole('button', { name: /重试/ }));
     expect(bridge.calls).toContain('retry_site:whatsapp');
+  });
+
+  it('handles deck split, focus, navigation shortcuts and ignores shortcuts in overlays', async () => {
+    const bridge = new FakeBridge();
+    render(<App bridge={bridge} />);
+    const splitSelect = await screen.findByRole('combobox', { name: '选择第二个平台' });
+    fireEvent.change(splitSelect, { target: { value: 'x' } });
+    await waitFor(() => expect(screen.getByRole('separator')).toBeInTheDocument());
+
+    fireEvent.keyDown(window, { key: '2', ctrlKey: true });
+    await waitFor(() => expect(bridge.calls).toContain('select_site:x'));
+    expect(screen.getByRole('button', { name: /聚焦 · 右栏 · X/ })).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.keyDown(window, { key: 'r', ctrlKey: true });
+    await waitFor(() => expect(bridge.calls).toContain('deck:default:x:reload'));
+    await waitFor(() => expect(screen.getByRole('button', { name: '刷新网页 · X' })).toBeEnabled());
+    fireEvent.keyDown(window, { key: 'ArrowLeft', altKey: true });
+    await waitFor(() => expect(bridge.calls).toContain('deck:default:x:back'));
+    await waitFor(() => expect(screen.getByRole('button', { name: '刷新网页 · X' })).toBeEnabled());
+    fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true });
+    await waitFor(() => expect(bridge.calls).toContain('deck:default:x:forward'));
+    await waitFor(() => expect(screen.getByRole('button', { name: '刷新网页 · X' })).toBeEnabled());
+    fireEvent.keyDown(window, { key: 'Home', altKey: true });
+    await waitFor(() => expect(bridge.calls).toContain('deck:default:x:home'));
+    await waitFor(() => expect(screen.getByRole('button', { name: '刷新网页 · X' })).toBeEnabled());
+
+    const beforeOverlay = bridge.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await screen.findByRole('heading', { name: '设置', level: 1 });
+    expect(screen.queryByRole('separator')).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'r', ctrlKey: true });
+    fireEvent.keyDown(window, { key: '1', ctrlKey: true });
+    expect(bridge.calls.slice(beforeOverlay)).not.toContain('select_site:whatsapp');
+    expect(bridge.calls.slice(beforeOverlay)).not.toContain('deck:default:x:reload');
+  });
+
+  it('opens notification center overlay from rail and webmail/sound controls in settings', async () => {
+    const bridge = new FakeBridge();
+    bridge.notificationEvents.set('default', [
+      {
+        id: 'ev-1',
+        workspaceId: 'default',
+        origin: { source: 'social', platform: 'x', eventId: 's-1' },
+        kind: 'webNotification',
+        title: 'X web notice',
+        sender: null,
+        occurredAtMs: Date.now(),
+        unread: true,
+        state: 'shown',
+      },
+    ]);
+    render(<App bridge={bridge} />);
+    const alertsBtn = await screen.findByRole('button', { name: '通知' });
+    await waitFor(() => expect(alertsBtn).toBeEnabled());
+    fireEvent.click(alertsBtn);
+
+    await screen.findByText('X web notice');
+    expect(bridge.calls).toContain('notifications:default:listEvents');
+    fireEvent.click(within(screen.getByRole('listitem')).getByRole('button', { name: '标为已读' }));
+    await waitFor(() => expect(bridge.calls).toContain('notifications:default:setEventsRead'));
+
+    // Switch to settings, verify SoundSettings and Webmail account open flow
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await screen.findByRole('heading', { name: '设置', level: 1 });
+    expect(screen.getByRole('button', { name: '管理提示音' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '管理通知' }));
+    const manageAccounts = await screen.findByRole('button', { name: '管理标准邮箱' });
+    fireEvent.click(manageAccounts);
+    const webTab = await screen.findByRole('tab', { name: '通用网页邮箱' });
+    fireEvent.click(webTab);
+    fireEvent.change(screen.getByLabelText('显示名称'), { target: { value: 'Corp Web' } });
+    fireEvent.change(screen.getByLabelText('邮箱地址'), { target: { value: 'me@corp.invalid' } });
+    fireEvent.change(screen.getByLabelText('HTTPS 网页邮箱地址'), {
+      target: { value: 'https://mail.corp.invalid/inbox' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存账号' }));
+    const openWebBtn = await screen.findByRole('button', { name: '打开网页邮箱' });
+    fireEvent.click(openWebBtn);
+    await waitFor(() => expect(bridge.calls).toContain('mail_accounts:default:openWebmail'));
   });
 });

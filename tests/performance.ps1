@@ -1,7 +1,9 @@
 param(
     [string]$Exe = 'src-tauri/target/release/socialdeck.exe',
     [ValidateRange(1,10)][int]$Runs=1,
+    [int]$SampleProcess=0,
     [switch]$Extended,
+    [switch]$MeasureRelease,
     [string]$ReportPath = '.build/perf-report.json'
 )
 $ErrorActionPreference='Stop'
@@ -24,6 +26,10 @@ function Measure-SocialDeckTree([int]$RootId) {
     $totals=foreach($key in 'WorkingSet','WorkingSetPrivate','PrivateBytes') { [math]::Round(($samples | Measure-Object -Property $key -Sum).Sum/1MB,1) }
     Write-Output "PERF processes=$($ids.Count) ws_MiB=$($totals[0]) private_ws_MiB=$($totals[1]) commit_MiB=$($totals[2])"
 }
+if ($SampleProcess -gt 0) {
+    Measure-SocialDeckTree $SampleProcess
+    return
+}
 $expectedSamples = if ($Extended) { 4 } else { 3 }
 $runReports = [System.Collections.Generic.List[object]]::new()
 foreach($iteration in 1..$Runs){
@@ -36,6 +42,9 @@ foreach($iteration in 1..$Runs){
     if (Test-Path -LiteralPath $root) {throw 'Expected a new benchmark directory'}
     New-Item -ItemType Directory -Path $root | Out-Null
     $start.Environment['SOCIALDECK_TEST_ID']=$id
+    if ($MeasureRelease) { $start.Environment['SOCIALDECK_MEASURE_RELEASE']='1' }
+    else { [void]$start.Environment.Remove('SOCIALDECK_MEASURE_RELEASE') }
+    $afterRelease = $null
     Write-Output "PERF run=$iteration"
     $start.Environment['SOCIALDECK_PERF']=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds().ToString()
     $app=[Diagnostics.Process]::Start($start)
@@ -51,6 +60,15 @@ foreach($iteration in 1..$Runs){
             if ($null -eq $line.Result) {break}
             $lines.Add($line.Result)
             Write-Output $line.Result
+            if ($MeasureRelease -and $line.Result -eq 'PERF released=3') {
+                Start-Sleep -Seconds 8
+                $sample = Measure-SocialDeckTree $app.Id
+                Write-Output "After release $sample"
+                if ($sample -match '^PERF processes=(\d+) ws_MiB=([0-9.]+) private_ws_MiB=([0-9.]+) commit_MiB=([0-9.]+)$') {
+                    $afterRelease = [pscustomobject]@{ processes=[int]$Matches[1]; ws_MiB=[double]$Matches[2]; private_ws_MiB=[double]$Matches[3]; commit_MiB=[double]$Matches[4] }
+                }
+                $app.StandardInput.WriteLine('sampled')
+            }
             if ($line.Result -eq 'PERF idle') {
                 $idle=$true
                 $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -93,9 +111,23 @@ foreach($iteration in 1..$Runs){
     } finally {
         if (!$app.HasExited){$app.Kill($true); $app.WaitForExit()}
         $app.Dispose()
-        $item=Get-Item -LiteralPath $root
-        if($item.FullName -eq $root -and !$item.LinkType -and $item.Name -eq "SocialDeck-smoke-$id") {
-            Remove-Item -LiteralPath $item.FullName -Recurse -Force
+        # A WebView2 child can still be flushing its cache after host exit.
+        # Keep the benchmark result even when cleanup ultimately fails.
+        $cleanup = [Diagnostics.Stopwatch]::StartNew()
+        while (Test-Path -LiteralPath $root) {
+            $item = Get-Item -LiteralPath $root
+            if ($item.FullName -ne $root -or $item.LinkType -or $item.Name -ne "SocialDeck-smoke-$id") {
+                $failures.Add('Unexpected test profile path during cleanup')
+                break
+            }
+            try { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop; break }
+            catch {
+                if ($cleanup.Elapsed.TotalSeconds -ge 15) {
+                    $failures.Add("Test profile cleanup timed out: $root")
+                    break
+                }
+                Start-Sleep -Milliseconds 250
+            }
         }
     }
     $joined = $lines -join "`n"
@@ -146,7 +178,11 @@ foreach($iteration in 1..$Runs){
         $failures.Add('Missing PERF resume_ms line')
     }
     $lastMem = if ($memorySamples.Count -gt 0) { $memorySamples[$memorySamples.Count - 1] } else { $null }
+    if ($MeasureRelease -and (!$afterRelease -or !$lastMem -or $afterRelease.processes -ge $lastMem.processes -or $afterRelease.commit_MiB -ge $lastMem.commit_MiB -or $lines -notcontains 'PERF reopened=whatsapp')) {
+        $failures.Add('Release did not reduce process count and commit, or reopening failed')
+    }
     $runReports.Add([pscustomobject]@{
+        after_release = $afterRelease
         run = $iteration
         passed = ($failures.Count -eq 0)
         failures = @($failures)

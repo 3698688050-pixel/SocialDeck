@@ -14,8 +14,25 @@ use std::{
 };
 use tauri::{Manager as _, PhysicalSize};
 
+mod isolation;
 mod perf;
+mod ui03;
+mod ui04;
+mod ui05;
+mod ui06;
 pub use perf::mark_startup;
+
+pub fn local_url(site: Site) -> Option<tauri::Url> {
+    let port = std::env::var("SOCIALDECK_LOCAL_PORT")
+        .ok()?
+        .parse::<u16>()
+        .ok()?;
+    Some(
+        format!("http://127.0.0.1:{port}/{}", site.label())
+            .parse()
+            .unwrap(),
+    )
+}
 
 pub fn profile_root() -> std::io::Result<PathBuf> {
     let id = std::env::var("SOCIALDECK_TEST_ID")
@@ -28,7 +45,10 @@ pub fn profile_root() -> std::io::Result<PathBuf> {
 type Navigation = (String, i32, i32, Option<String>);
 #[derive(Debug)]
 pub struct Report {
+    issue: Option<(Site, Phase)>,
     active: Option<Site>,
+    deck: crate::deck::Deck,
+    collapsed: bool,
     ids: [Option<u64>; 4],
     phases: [Option<Phase>; 4],
     details: [Option<Navigation>; 4],
@@ -36,6 +56,7 @@ pub struct Report {
     width: u32,
     panel: Panel,
     low_memory: [bool; 4],
+    embedded_webmail: Option<(String, bool)>,
 }
 pub fn inspect(m: &Manager) -> Report {
     let size = m.host.inner_size().unwrap();
@@ -45,26 +66,37 @@ pub fn inspect(m: &Manager) -> Report {
         view.size().ok() == Some(rect.size.to_physical(scale))
             && view.position().ok() == Some(rect.position.to_physical(scale))
     };
-    let settings = m.panel == Panel::Settings;
-    let shell_bounds = if settings {
-        layout.full()
-    } else {
-        layout.bounds(true)
+    let rail_visible = m.panel == Panel::Rail;
+    let shell_bounds = layout.full();
+    let webmail_valid = match &m.embedded_webmail {
+        Some(web) => {
+            let expected = layout
+                .mail_frame(web.top_bar)
+                .filter(|_| m.panel == Panel::Mail && web.workspace == m.index.active);
+            let visible = native::visible(&web.view) == Ok(expected.is_some());
+            visible && expected.is_none_or(|f| aligned(&web.view, f.rect()))
+        }
+        None => true,
     };
     let valid = native::visible(&m.shell) == Ok(true)
         && aligned(&m.shell, shell_bounds)
+        && webmail_valid
         && Site::ALL.iter().all(|s| {
-            let selected = Some(*s) == m.active && !settings;
+            let frame = layout.frame(m.deck, *s).filter(|_| rail_visible);
+            let selected = frame.is_some();
             match &m.tabs[*s as usize] {
                 Some(t) => {
                     native::visible(&t.view) == Ok(selected)
-                        && (!selected || aligned(&t.view, layout.bounds(false)))
+                        && frame.is_none_or(|f| aligned(&t.view, f.rect()))
                 }
-                None => !selected,
+                None => !selected || m.issue.is_some_and(|(site, _)| site == *s),
             }
         });
     Report {
+        issue: m.issue,
         active: m.active,
+        deck: m.deck,
+        collapsed: m.collapsed,
         ids: m
             .tabs
             .each_ref()
@@ -81,6 +113,12 @@ pub fn inspect(m: &Manager) -> Report {
             .tabs
             .each_ref()
             .map(|tab| tab.as_ref().is_some_and(|t| t.low_memory)),
+        embedded_webmail: m.embedded_webmail.as_ref().map(|w| {
+            (
+                w.account_id.as_str().to_owned(),
+                native::visible(&w.view) == Ok(true),
+            )
+        }),
     }
 }
 fn wait(c: &Control, seconds: u64, check: impl Fn(&Report) -> bool) -> Report {
@@ -102,6 +140,20 @@ fn wait(c: &Control, seconds: u64, check: impl Fn(&Report) -> bool) -> Report {
     }
 }
 fn exercise(host: &Host, c: &Control) {
+    if std::env::args().any(|a| a == "mismatch") {
+        let report = wait(c, 15, |r| r.issue == Some((Site::Whatsapp, Phase::Storage)));
+        assert!(report.active.is_none() && report.ids.iter().all(Option::is_none));
+        println!("PASS mismatched environment blocked before navigation");
+        return;
+    }
+    if std::env::args().any(|a| a == "first") {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("duplicate")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    assert!(!std::env::args().any(|a| a == "duplicate"));
     let restart = std::env::args().any(|s| s == "restart");
     let initial = if restart {
         Site::Telegram
@@ -220,8 +272,18 @@ fn exercise(host: &Host, c: &Control) {
 pub fn start(host: Host, control: Control) {
     thread::spawn(move || {
         let success = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if std::env::var_os("SOCIALDECK_PERF").is_some() {
+            if std::env::args().any(|arg| arg == "ui03" || arg == "ui03-restart") {
+                ui03::exercise(&host, &control);
+            } else if std::env::args().any(|arg| arg == "ui04" || arg == "ui04-restart") {
+                ui04::exercise(&host, &control);
+            } else if std::env::args().any(|arg| arg == "ui05" || arg == "ui05-restart") {
+                ui05::exercise(&host, &control);
+            } else if std::env::args().any(|arg| arg == "ui06") {
+                ui06::exercise(&host, &control);
+            } else if std::env::var_os("SOCIALDECK_PERF").is_some() {
                 perf::exercise(&host, &control);
+            } else if local_url(Site::X).is_some() {
+                isolation::exercise(&host, &control);
             } else {
                 exercise(&host, &control);
             }

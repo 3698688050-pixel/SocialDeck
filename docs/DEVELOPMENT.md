@@ -1,5 +1,7 @@
 # SocialDeck 开发进度
 
+> 注：本页主体是 v0.1.0 第一阶段记录，其中“NSIS 未实现”“设置页只有主题”等已过时。1.5 累积测试版现状见 [ACCEPTANCE-v1.5.md](ACCEPTANCE-v1.5.md) 与 [UPGRADE-ROLLBACK.md](UPGRADE-ROLLBACK.md)。
+
 最后更新：2026-12-20。
 
 ## 当前阶段

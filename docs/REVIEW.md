@@ -1,5 +1,7 @@
 # 独立代码审查
 
+> 注：本页记录 v0.1.0 阶段的 R-01 至 R-04。1.5 第 06 轮的只读审查与第 07 轮修复摘要见 [ACCEPTANCE-v1.5.md](ACCEPTANCE-v1.5.md)。
+
 审查日期：2026-12-20。范围：`src-tauri/src/{manager,lib,native,settings,scheduling,model,smoke}.rs`、`src/{App,SettingsPage,bridge}` 及其测试和性能脚本。审查以静态核对为主，并复核现有单元测试：React 测试 10 项通过，Rust 测试 11 项通过；测试通过不代表以下边界已被覆盖。
 
 R-01 至 R-04 已于同日修复并补充单元、前端及性能断言测试；未完成的高风险事项见下方「文档已标记的未完成风险」。

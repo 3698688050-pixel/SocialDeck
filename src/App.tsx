@@ -1,15 +1,76 @@
-import { Fragment, memo, useCallback, useEffect, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { AppBridge } from './bridge';
 import { tauriBridge } from './bridge';
-import { BrandIcon, DisconnectedIcon, GearIcon, RefreshIcon, SiteIcon } from './icons';
-import type { SettingsNotice } from './SettingsPage';
+import {
+  BellIcon,
+  BrandIcon,
+  ChevronDownIcon,
+  DisconnectedIcon,
+  GearIcon,
+  MailIcon,
+  RefreshIcon,
+  SnippetsIcon,
+  SiteIcon,
+  WorkspaceIcon,
+} from './icons';
+import type { PromptChoice } from './SettingsPage';
 import { SettingsPage } from './SettingsPage';
-import type { SiteId, Snapshot, Theme } from './model';
-import { PHASE_LABELS, SITE_NAMES, SITE_ORDER } from './model';
+import { WorkspacePage } from './WorkspacePage';
+import { BrowserDeck } from './BrowserDeck';
+import { SnippetsPage } from './SnippetsPage';
+import { NotificationCenterOverlay } from './NotificationCenterPage';
+import { MailWorkspacePage } from './MailWorkspacePage';
+import type { RemoteMessageId } from './mail';
+import type {
+  DeckAction,
+  Languages,
+  SiteId,
+  Snapshot,
+  Theme,
+  UiLanguage,
+  WebLanguage,
+  WorkspaceAction,
+  WorkspaceId,
+  WorkspaceIndex,
+  WorkspaceState,
+} from './model';
+import { SITE_NAMES, SITE_ORDER } from './model';
+import type { MessageKey, Notice, ResolvedUi, Translate } from './i18n';
+import { localeTag, makeTranslator, resolveUiLanguage } from './i18n';
 
 export interface AppProps {
   bridge?: AppBridge;
+  /** Optional override for deterministic tests of "Follow Windows". */
+  systemLocale?: string;
+}
+
+type Overlay = 'settings' | 'workspaces' | 'snippets' | 'notifications';
+type LanguageAction =
+  | { kind: 'languages'; languages: Languages }
+  | { kind: 'override'; id: WorkspaceId; site: SiteId; value: WebLanguage | null };
+type PendingPrompt =
+  | { mode: 'confirmWeb'; action: LanguageAction; affected: SiteId[] }
+  | { mode: 'uiApplied'; languages: Languages; affected: SiteId[] };
+
+const IDLE_NOTICE: Notice = { tone: 'idle' };
+const FALLBACK_LANGUAGES: Languages = { ui: 'zhHans', web: 'interface' };
+
+const PHASE_KEYS = {
+  creating: 'phase.creating',
+  loading: 'phase.loading',
+  partial: 'phase.partial',
+  ready: 'phase.ready',
+  failed: 'phase.failed',
+  crashed: 'phase.crashed',
+  unresponsive: 'phase.unresponsive',
+  timeout: 'phase.timeout',
+  storage: 'phase.storage',
+  display: 'phase.display',
+} as const satisfies Record<Snapshot['phase'], MessageKey>;
+
+function siteList(sites: readonly SiteId[], ui: ResolvedUi): string {
+  return sites.map((site) => SITE_NAMES[site]).join(ui === 'en' ? ', ' : '、');
 }
 
 function BreakableDomain({ value }: { value: string }) {
@@ -31,13 +92,13 @@ function BreakableDomain({ value }: { value: string }) {
   );
 }
 
-function PhaseTag({ phase }: { phase: Snapshot['phase'] }) {
+function PhaseTag({ phase, t }: { phase: Snapshot['phase']; t: Translate }) {
   const busy = phase === 'creating' || phase === 'loading';
   const warning = !busy && phase !== 'ready';
   return (
     <span className={`phase${warning ? ' warn' : ''}`}>
       <span className={busy ? 'spinner' : 'phase-dot'} aria-hidden="true" />
-      {PHASE_LABELS[phase]}
+      {t(PHASE_KEYS[phase])}
     </span>
   );
 }
@@ -50,6 +111,7 @@ const PlatformButton = memo(function PlatformButton({ id, selected, disabled, on
 }) {
   return (
     <button type="button" className={`site-button ${id}`} aria-pressed={selected}
+      title={`${SITE_NAMES[id]} · Ctrl+${SITE_ORDER.indexOf(id) + 1}`}
       disabled={disabled} onClick={() => onRequest(id)}>
       <SiteIcon site={id} />
       <span className="site-name">{SITE_NAMES[id]}</span>
@@ -58,29 +120,52 @@ const PlatformButton = memo(function PlatformButton({ id, selected, disabled, on
 });
 
 interface RailProps {
+  t: Translate;
   state: Snapshot | undefined;
   error: boolean;
-  railNotice: string | undefined;
+  railNotice: MessageKey | undefined;
+  mailOpen: boolean;
   settingsOpen: boolean;
+  workspaceOpen: boolean;
+  snippetsOpen: boolean;
+  notificationsOpen: boolean;
   busy: boolean;
+  workspaceName: string;
+  workspaceTitle?: string;
   onRequest: (site: SiteId, retry?: boolean) => void;
+  onToggleMail: () => void;
+  onOpenWorkspace: () => void;
   onToggleSettings: () => void;
+  onToggleSnippets: () => void;
+  onToggleNotifications: () => void;
 }
 
 function Rail({
+  t,
   state,
   error,
   railNotice,
+  mailOpen,
   settingsOpen,
+  workspaceOpen,
+  snippetsOpen,
+  notificationsOpen,
   busy,
+  workspaceName,
+  workspaceTitle,
   onRequest,
+  onToggleMail,
+  onOpenWorkspace,
   onToggleSettings,
+  onToggleSnippets,
+  onToggleNotifications,
 }: RailProps) {
   const phase = state?.phase;
   const loading = phase === 'creating' || phase === 'loading';
   const retryable = phase !== undefined && !loading && phase !== 'ready';
   const targetName = state ? SITE_NAMES[state.target] : undefined;
   const navDisabled = error || busy;
+  const workspaceDisabled = error || !state || busy;
 
   return (
     <aside className="rail" aria-label="SocialDeck">
@@ -91,12 +176,62 @@ function Rail({
         <span className="brand-name">SocialDeck</span>
       </header>
 
-      <nav className="platforms" aria-label="选择平台">
+      <button
+        type="button"
+        className="workspace-button"
+        aria-pressed={workspaceOpen}
+        aria-label={t('rail.openWorkspace', { name: workspaceName })}
+        title={workspaceTitle}
+        disabled={workspaceDisabled}
+        onClick={onOpenWorkspace}
+      >
+        <span className="workspace-button-top">
+          <WorkspaceIcon size={16} />
+          <span className="workspace-caption">{t('rail.workspaceCaption')}</span>
+          <ChevronDownIcon size={11} />
+        </span>
+        <strong className="workspace-name">{workspaceName}</strong>
+      </button>
+
+      <nav className="platforms" aria-label={t('rail.navPlatforms')}>
         {SITE_ORDER.map((id) => (
-          <PlatformButton key={id} id={id} selected={state?.active === id}
+          <PlatformButton key={id} id={id} selected={!mailOpen && state?.active === id}
             disabled={navDisabled} onRequest={onRequest} />
         ))}
+        <button
+          type="button"
+          className="site-button mail"
+          aria-pressed={mailOpen}
+          title={`${t('rail.mail')} · Ctrl+5`}
+          disabled={error || !state || busy}
+          onClick={onToggleMail}
+        >
+          <MailIcon />
+          <span className="site-name">{t('rail.mail')}</span>
+        </button>
       </nav>
+
+      <button
+        type="button"
+        className="snippets-button"
+        aria-pressed={snippetsOpen}
+        disabled={error || !state || busy}
+        onClick={onToggleSnippets}
+      >
+        <SnippetsIcon />
+        <span>{t('rail.snippets')}</span>
+      </button>
+
+      <button
+        type="button"
+        className="notifications-button"
+        aria-pressed={notificationsOpen}
+        disabled={error || !state || busy}
+        onClick={onToggleNotifications}
+      >
+        <BellIcon />
+        <span>{t('rail.notifications')}</span>
+      </button>
 
       <button
         type="button"
@@ -106,7 +241,7 @@ function Rail({
         onClick={onToggleSettings}
       >
         <GearIcon />
-        <span>设置</span>
+        <span>{t('rail.settings')}</span>
       </button>
 
       <footer
@@ -119,17 +254,17 @@ function Rail({
         {error ? (
           <div className="connection-error">
             <DisconnectedIcon />
-            <strong>侧栏连接失败</strong>
-            <small>请重新连接。</small>
+            <strong>{t('rail.connectionFailedTitle')}</strong>
+            <small>{t('rail.connectionFailedHint')}</small>
             <button type="button" className="action-button reconnect" onClick={() => window.location.reload()}>
               <RefreshIcon />
-              重连
+              {t('rail.reconnect')}
             </button>
           </div>
         ) : state ? (
           <>
             <strong>{targetName}</strong>
-            <PhaseTag phase={state.phase} />
+            <PhaseTag phase={state.phase} t={t} />
             {state.host && (
               <small className="host">
                 <BreakableDomain value={state.host} />
@@ -137,22 +272,22 @@ function Rail({
             )}
             {state.blocked && (
               <small className="notice warn">
-                已拦截 · <BreakableDomain value={state.blocked} />
+                {t('rail.blocked', { host: '' })}<BreakableDomain value={state.blocked} />
               </small>
             )}
-            {!state.saved && <small className="notice warn">未保存选择</small>}
-            {railNotice && <small className="notice warn">{railNotice}</small>}
+            {!state.saved && <small className="notice warn">{t('rail.unsavedSelection')}</small>}
+            {railNotice && <small className="notice warn">{t(railNotice)}</small>}
             {retryable && (
               <button type="button" className="action-button retry" onClick={() => onRequest(state.target, true)}>
                 <RefreshIcon />
-                重试
+                {t('rail.retry')}
               </button>
             )}
           </>
         ) : (
           <span className="starting">
             <span className="spinner" aria-hidden="true" />
-            正在启动…
+            {t('rail.starting')}
           </span>
         )}
       </footer>
@@ -160,37 +295,73 @@ function Rail({
   );
 }
 
-export function App({ bridge = tauriBridge }: AppProps) {
+export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
   const [state, setState] = useState<Snapshot>();
   const [connectionError, setConnectionError] = useState(false);
   const [theme, setTheme] = useState<Theme>('system');
   const [savedTheme, setSavedTheme] = useState<Theme>('system');
+  const [languages, setLanguages] = useState<Languages>({ ui: 'system', web: 'interface' });
+  const [workspaceIndex, setWorkspaceIndex] = useState<WorkspaceIndex>();
+  const [pendingSites, setPendingSites] = useState<SiteId[]>([]);
+  const [overlay, setOverlay] = useState<Overlay>('settings');
   const [settingsLoading, setSettingsLoading] = useState(false);
-  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [themeSaving, setThemeSaving] = useState(false);
+  const [workspaceBusy, setWorkspaceBusy] = useState(false);
+  const [languageBusy, setLanguageBusy] = useState(false);
   const [settingsClosing, setSettingsClosing] = useState(false);
   const [settingsLoadFailed, setSettingsLoadFailed] = useState(false);
-  const [settingsNotice, setSettingsNotice] = useState<SettingsNotice>({ tone: 'idle', text: '' });
+  const [settingsNotice, setSettingsNotice] = useState<Notice>(IDLE_NOTICE);
+  const [workspaceNotice, setWorkspaceNotice] = useState<Notice>(IDLE_NOTICE);
   const [loadRevision, setLoadRevision] = useState(0);
-  const [railNotice, setRailNotice] = useState<string>();
+  const [languagePrompt, setLanguagePrompt] = useState<PendingPrompt>();
+  const [railNotice, setRailNotice] = useState<MessageKey>();
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [deckBusy, setDeckBusy] = useState(false);
+  const [snippetsBusy, setSnippetsBusy] = useState(false);
+  const [targetMailAccountId, setTargetMailAccountId] = useState<string | null>(null);
+  const [targetMailRemoteId, setTargetMailRemoteId] = useState<RemoteMessageId | null>(null);
 
-  const settingsOpen = state?.panel === 'settings';
+  const ui = resolveUiLanguage(languages.ui, systemLocale);
+  const t = useMemo(() => makeTranslator(ui), [ui]);
+  const overlayOpen = state?.panel === 'settings';
+  const mailOpen = state?.panel === 'mail';
+  const settingsOpen = overlayOpen && overlay === 'settings';
+  const workspaceOpen = overlayOpen && overlay === 'workspaces';
+  const snippetsOpen = overlayOpen && overlay === 'snippets';
+  const notificationsOpen = overlayOpen && overlay === 'notifications';
+
+  const applyWorkspace = useCallback((value: WorkspaceState) => {
+    setWorkspaceIndex(value.index);
+    setLanguages(value.languages);
+    setPendingSites(value.pending);
+  }, []);
 
   useEffect(() => {
     let disposed = false;
     let previous: SiteId | null = null;
+    let previousWorkspace: WorkspaceId | undefined;
     bridge
       .connect((next) => {
         if (disposed) return;
         // A confirmed switch should immediately match the native WebView.
-        const switched = previous && next.active && previous !== next.active;
+        const switchedSite = previous !== null && previous !== next.active;
+        const switchedWorkspace = previousWorkspace !== undefined && previousWorkspace !== next.workspace;
         previous = next.active;
-        if (switched) flushSync(() => setState(next));
+        previousWorkspace = next.workspace;
+        if (switchedSite || switchedWorkspace) flushSync(() => setState(next));
         else setState(next);
       })
-      .then((preferences) => {
+      .then(async (preferences) => {
         if (disposed) return;
         setSavedTheme(preferences.theme);
         setTheme(preferences.theme);
+        setLanguages(preferences.languages ?? FALLBACK_LANGUAGES);
+        try {
+          const listed = await bridge.workspace({ kind: 'list' });
+          if (!disposed) applyWorkspace(listed);
+        } catch {
+          // The sidebar still works; opening an overlay retries loading the index.
+        }
       })
       .catch(() => {
         if (!disposed) setConnectionError(true);
@@ -198,67 +369,165 @@ export function App({ bridge = tauriBridge }: AppProps) {
     return () => {
       disposed = true;
     };
-  }, [bridge]);
+  }, [bridge, applyWorkspace]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
-  }, [theme]);
+    document.documentElement.lang = localeTag(ui);
+  }, [theme, ui]);
 
   useEffect(() => {
-    if (!settingsOpen) {
+    if (!overlayOpen) {
       setSettingsLoading(false);
       setSettingsClosing(false);
       setSettingsLoadFailed(false);
-      setSettingsNotice((old) => old.text ? { tone: 'idle', text: '' } : old);
+      setLanguagePrompt(undefined);
+      setSettingsNotice(IDLE_NOTICE);
+      setWorkspaceNotice(IDLE_NOTICE);
+      setWorkspaceModalOpen(false);
+      setSnippetsBusy(false);
+      setOverlay('settings');
       return;
     }
     let active = true;
     setSettingsLoading(true);
     setSettingsLoadFailed(false);
-    setSettingsNotice({ tone: 'idle', text: '' });
-    bridge
-      .getPreferences()
-      .then((preferences) => {
+    setSettingsNotice(IDLE_NOTICE);
+    setWorkspaceNotice(IDLE_NOTICE);
+    setLanguagePrompt(undefined);
+    Promise.all([bridge.getPreferences(), bridge.workspace({ kind: 'list' })])
+      .then(([preferences, listed]) => {
         if (!active) return;
         setSavedTheme(preferences.theme);
         setTheme(preferences.theme);
+        if (preferences.languages) setLanguages(preferences.languages);
+        applyWorkspace(listed);
         setSettingsLoading(false);
       })
       .catch(() => {
         if (!active) return;
         setSettingsLoading(false);
         setSettingsLoadFailed(true);
-        setSettingsNotice({ tone: 'error', text: '无法读取本地设置，请重试。' });
+        setSettingsNotice({ tone: 'error', key: 'settings.loadFailed' });
       });
     return () => {
       active = false;
     };
-  }, [settingsOpen, bridge, loadRevision]);
+  }, [overlayOpen, bridge, loadRevision, applyWorkspace]);
+
+  const panelBusy =
+    deckBusy ||
+    themeSaving ||
+    languageBusy ||
+    workspaceBusy ||
+    snippetsBusy ||
+    settingsClosing ||
+    Boolean(languagePrompt) ||
+    workspaceModalOpen;
 
   const request = useCallback((site: SiteId, retry = false) => {
-    if (connectionError || settingsSaving || settingsClosing) return;
+    if (connectionError || panelBusy) return;
     setRailNotice(undefined);
     (retry ? bridge.retrySite(site) : bridge.selectSite(site)).catch(() => setConnectionError(true));
-  }, [bridge, connectionError, settingsSaving, settingsClosing]);
+  }, [bridge, connectionError, panelBusy]);
 
-  async function openSettings() {
+  const toggleMail = useCallback(() => {
+    if (connectionError || !state || panelBusy) return;
     setRailNotice(undefined);
+    if (mailOpen) {
+      setTargetMailAccountId(null);
+      setTargetMailRemoteId(null);
+    }
+    (mailOpen ? bridge.closeMail() : bridge.openMail()).catch(() => {
+      setRailNotice(mailOpen ? 'rail.cannotClose' : 'rail.cannotOpenMail');
+    });
+  }, [bridge, connectionError, mailOpen, panelBusy, state]);
+
+  const runDeck = useCallback(async (action: DeckAction) => {
+    if (!state || overlayOpen || mailOpen || panelBusy || connectionError) return;
+    if (!state.active && (action.kind === 'back' || action.kind === 'forward' || action.kind === 'reload' || action.kind === 'home' || action.kind === 'split')) {
+      return;
+    }
+    setRailNotice(undefined);
+    setDeckBusy(true);
+    try {
+      await bridge.deck(state.workspace, state.active, action);
+    } catch {
+      setRailNotice('rail.deckFailed');
+    } finally {
+      setDeckBusy(false);
+    }
+  }, [bridge, state, overlayOpen, mailOpen, panelBusy, connectionError]);
+
+  useLayoutEffect(() => {
+    if (overlayOpen || panelBusy || !state?.active) return;
+    function shortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.shiftKey || event.metaKey) return;
+      if (event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable=true]')) return;
+      if (event.ctrlKey && !event.altKey && /^[1-4]$/.test(event.key)) {
+        event.preventDefault();
+        if (!event.repeat) request(SITE_ORDER[Number(event.key) - 1]);
+        return;
+      }
+      if (event.ctrlKey && !event.altKey && event.key === '5') {
+        event.preventDefault();
+        if (!event.repeat) toggleMail();
+        return;
+      }
+      if (mailOpen) return;
+      const kind = event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'r' ? 'reload'
+        : event.altKey && !event.ctrlKey ? ({ArrowLeft: 'back', ArrowRight: 'forward', Home: 'home'} as const)[event.key as 'ArrowLeft' | 'ArrowRight' | 'Home'] : undefined;
+      if (kind) { event.preventDefault(); if (!event.repeat) void runDeck({kind}); }
+    }
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [overlayOpen, mailOpen, panelBusy, state?.active, request, toggleMail, runDeck]);
+
+  async function openOverlay(next: Overlay) {
+    if (connectionError || !state || panelBusy) return;
+    setRailNotice(undefined);
+    if (overlayOpen) {
+      setOverlay(next);
+      setSettingsNotice(IDLE_NOTICE);
+      setWorkspaceNotice(IDLE_NOTICE);
+      setRailNotice(undefined);
+      return;
+    }
+    setOverlay(next);
     try {
       await bridge.openSettings();
     } catch {
-      setRailNotice('无法打开设置，请重试。');
+      setRailNotice(
+        next === 'settings'
+          ? 'rail.cannotOpenSettings'
+          : next === 'workspaces'
+            ? 'rail.cannotOpenWorkspaces'
+            : next === 'notifications'
+              ? 'rail.cannotOpenNotifications'
+              : 'rail.cannotOpenSnippets',
+      );
     }
   }
 
-  async function closeSettings() {
-    if (settingsSaving || settingsClosing) return;
+  async function closeSettings(site?: SiteId) {
+    if (panelBusy) return;
+    setRailNotice(undefined);
     setSettingsClosing(true);
-    setSettingsNotice({ tone: 'idle', text: '' });
+    setSettingsNotice(IDLE_NOTICE);
+    setWorkspaceNotice(IDLE_NOTICE);
     try {
       await bridge.closeSettings();
+      if (site) await bridge.selectSite(site);
+      setSettingsClosing(false);
     } catch {
       setSettingsClosing(false);
-      setSettingsNotice({ tone: 'error', text: '暂时无法返回，请重试。' });
+      if (overlay === 'workspaces') {
+        setWorkspaceNotice({ tone: 'error', key: 'rail.cannotClose' });
+      } else if (overlay === 'snippets') {
+        setRailNotice('rail.cannotClose');
+      } else {
+        setSettingsNotice({ tone: 'error', key: 'rail.cannotClose' });
+      }
     }
   }
 
@@ -266,53 +535,329 @@ export function App({ bridge = tauriBridge }: AppProps) {
     if (settingsOpen) {
       void closeSettings();
     } else {
-      void openSettings();
+      void openOverlay('settings');
+    }
+  }
+
+  function toggleSnippets() {
+    if (snippetsOpen) {
+      void closeSettings();
+    } else {
+      void openOverlay('snippets');
+    }
+  }
+
+  function toggleNotifications() {
+    if (notificationsOpen) {
+      void closeSettings();
+    } else {
+      void openOverlay('notifications');
     }
   }
 
   async function selectTheme(next: Theme) {
-    if (settingsLoading || settingsSaving || settingsClosing || next === theme) return;
+    if (settingsLoading || themeSaving || languageBusy || workspaceBusy || settingsClosing || next === theme) return;
     setTheme(next);
-    setSettingsSaving(true);
-    setSettingsNotice({ tone: 'idle', text: '' });
+    setThemeSaving(true);
+    setSettingsNotice(IDLE_NOTICE);
     try {
       const stored = await bridge.savePreferences({ theme: next });
       setSavedTheme(stored.theme);
       setTheme(stored.theme);
-      setSettingsNotice({ tone: 'success', text: '设置已保存' });
+      setSettingsNotice({ tone: 'success', key: 'settings.themeSaved' });
     } catch {
       setTheme(savedTheme);
-      setSettingsNotice({ tone: 'error', text: '保存失败，已恢复原主题。请重试。' });
+      setSettingsNotice({ tone: 'error', key: 'settings.themeSaveFailed' });
     } finally {
-      setSettingsSaving(false);
+      setThemeSaving(false);
     }
   }
 
-  const panelBusy = settingsSaving || settingsClosing;
+  async function changeUiLanguage(next: UiLanguage) {
+    if (settingsLoading || themeSaving || languageBusy || workspaceBusy || settingsClosing || next === languages.ui) return;
+    const previous = languages;
+    const proposed = { ...languages, ui: next };
+    setLanguages(proposed);
+    setLanguageBusy(true);
+    setSettingsNotice(IDLE_NOTICE);
+    try {
+      const result = await bridge.workspace({ kind: 'languages', languages: proposed, apply: 'nextStart' });
+      applyWorkspace(result);
+      if (result.affected.length > 0) {
+        setLanguagePrompt({ mode: 'uiApplied', languages: result.languages, affected: result.affected });
+      } else {
+        setSettingsNotice({ tone: 'success', key: 'language.uiSaved' });
+      }
+    } catch {
+      setLanguages(previous);
+      setSettingsNotice({ tone: 'error', key: 'language.uiSaveFailed' });
+    } finally {
+      setLanguageBusy(false);
+    }
+  }
+
+  async function changeWebLanguage(next: WebLanguage) {
+    if (settingsLoading || themeSaving || languageBusy || workspaceBusy || settingsClosing || next === languages.web) return;
+    const proposed = { ...languages, web: next };
+    setLanguageBusy(true);
+    setSettingsNotice(IDLE_NOTICE);
+    let previewed = false;
+    try {
+      const preview = await bridge.workspace({ kind: 'languages', languages: proposed, apply: 'preview' });
+      previewed = true;
+      if (preview.affected.length > 0) {
+        setLanguagePrompt({
+          mode: 'confirmWeb',
+          action: { kind: 'languages', languages: proposed },
+          affected: preview.affected,
+        });
+      } else {
+        const result = await bridge.workspace({ kind: 'languages', languages: proposed, apply: 'nextStart' });
+        applyWorkspace(result);
+        setSettingsNotice({ tone: 'success', key: 'language.webSaved' });
+      }
+    } catch {
+      setSettingsNotice({
+        tone: 'error',
+        key: previewed ? 'language.webSaveFailed' : 'language.previewFailed',
+      });
+    } finally {
+      setLanguageBusy(false);
+    }
+  }
+
+  async function changeSiteLanguage(site: SiteId, value: WebLanguage | null) {
+    if (settingsLoading || themeSaving || languageBusy || workspaceBusy || settingsClosing || !workspaceIndex) return;
+    const activeSpace = workspaceIndex.spaces.find((space) => space.id === workspaceIndex.active);
+    if (!activeSpace) return;
+    const siteIndex = SITE_ORDER.indexOf(site);
+    if (activeSpace.overrides[siteIndex] === value) return;
+    const action: LanguageAction = { kind: 'override', id: workspaceIndex.active, site, value };
+    setLanguageBusy(true);
+    setSettingsNotice(IDLE_NOTICE);
+    let previewed = false;
+    try {
+      const preview = await bridge.workspace({ ...action, apply: 'preview' });
+      previewed = true;
+      if (preview.affected.length > 0) {
+        setLanguagePrompt({ mode: 'confirmWeb', action, affected: preview.affected });
+      } else {
+        const result = await bridge.workspace({ ...action, apply: 'nextStart' });
+        applyWorkspace(result);
+        setSettingsNotice({ tone: 'success', key: 'language.webSaved' });
+      }
+    } catch {
+      setSettingsNotice({
+        tone: 'error',
+        key: previewed ? 'language.webSaveFailed' : 'language.previewFailed',
+      });
+    } finally {
+      setLanguageBusy(false);
+    }
+  }
+
+  async function resolveLanguagePrompt(choice: PromptChoice) {
+    const prompt = languagePrompt;
+    if (!prompt || languageBusy) return;
+    if (prompt.mode === 'confirmWeb' && choice === 'cancel') {
+      setLanguagePrompt(undefined);
+      setSettingsNotice(IDLE_NOTICE);
+      return;
+    }
+    if (prompt.mode === 'uiApplied' && choice !== 'reloadNow') {
+      setLanguagePrompt(undefined);
+      setSettingsNotice({ tone: 'success', key: 'language.uiUpdatedNextStart' });
+      return;
+    }
+    setLanguageBusy(true);
+    setSettingsNotice(IDLE_NOTICE);
+    try {
+      const apply = choice === 'reloadNow' ? 'reloadNow' : 'nextStart';
+      let result: WorkspaceState;
+      if (prompt.mode === 'uiApplied') {
+        result = await bridge.workspace({
+          kind: 'languages',
+          languages: prompt.languages,
+          apply: 'reloadNow',
+        });
+      } else if (prompt.action.kind === 'languages') {
+        result = await bridge.workspace({ ...prompt.action, apply });
+      } else {
+        result = await bridge.workspace({ ...prompt.action, apply });
+      }
+      applyWorkspace(result);
+      setLanguagePrompt(undefined);
+      if (result.reloadFailed.length > 0) {
+        setSettingsNotice({
+          tone: 'error',
+          key: 'language.reloadFailed',
+          vars: { sites: siteList(result.reloadFailed, ui) },
+        });
+      } else {
+        setSettingsNotice({
+          tone: 'success',
+          key: choice === 'reloadNow' ? 'language.reloaded' : 'language.nextStartSaved',
+        });
+      }
+    } catch {
+      setLanguagePrompt(undefined);
+      setSettingsNotice({
+        tone: 'error',
+        key: prompt.mode === 'uiApplied'
+          ? 'language.reloadRequestFailed'
+          : 'language.webSaveFailed',
+      });
+    } finally {
+      setLanguageBusy(false);
+    }
+  }
+
+  function dismissLanguagePrompt() {
+    const prompt = languagePrompt;
+    if (!prompt || languageBusy) return;
+    setLanguagePrompt(undefined);
+    if (prompt.mode === 'confirmWeb') {
+      setSettingsNotice(IDLE_NOTICE);
+    } else {
+      setSettingsNotice({ tone: 'success', key: 'language.uiUpdatedNextStart' });
+    }
+  }
+
+  async function runWorkspaceAction(action: WorkspaceAction) {
+    if (workspaceBusy || languageBusy || themeSaving || settingsClosing) {
+      throw new Error('busy');
+    }
+    setWorkspaceBusy(true);
+    setWorkspaceNotice(IDLE_NOTICE);
+    try {
+      const result = await bridge.workspace(action);
+      applyWorkspace(result);
+      return result;
+    } finally {
+      setWorkspaceBusy(false);
+    }
+  }
+
+  const handleWorkspaceModal = useCallback((open: boolean) => {
+    setWorkspaceModalOpen(open);
+  }, []);
+  const handleSnippetsBusy = useCallback((value: boolean) => {
+    setSnippetsBusy(value);
+  }, []);
+
+  const shownWorkspaceId = state?.workspace ?? workspaceIndex?.active;
+  const shownWorkspace = workspaceIndex?.spaces.find((space) => space.id === shownWorkspaceId);
+  const workspaceName =
+    shownWorkspace?.name ??
+    (workspaceIndex ? t('rail.workspaceUnavailable') : t('rail.workspaceLoading'));
+  const activeWorkspace = workspaceIndex?.spaces.find((space) => space.id === workspaceIndex.active);
 
   return (
     <div className="app-frame">
       <Rail
+        t={t}
         state={state}
         error={connectionError}
         railNotice={railNotice}
+        mailOpen={mailOpen}
         settingsOpen={settingsOpen}
+        workspaceOpen={workspaceOpen}
+        snippetsOpen={snippetsOpen}
+        notificationsOpen={notificationsOpen}
         busy={panelBusy}
+        workspaceName={workspaceName}
+        workspaceTitle={shownWorkspace?.name}
         onRequest={request}
+        onToggleMail={toggleMail}
+        onOpenWorkspace={() => void openOverlay('workspaces')}
         onToggleSettings={toggleSettings}
+        onToggleSnippets={toggleSnippets}
+        onToggleNotifications={toggleNotifications}
       />
+      {!overlayOpen && !mailOpen && state && (
+        <BrowserDeck key={state.workspace} deck={state.deck} ui={ui}
+          busy={panelBusy || connectionError} onAction={runDeck} />
+      )}
+      {mailOpen && state && (
+        <MailWorkspacePage
+          key={state.workspace}
+          bridge={bridge}
+          workspaceId={state.workspace}
+          ui={ui}
+          initialAccountId={targetMailAccountId}
+          initialRemoteId={targetMailRemoteId}
+          onClose={() => void toggleMail()}
+        />
+      )}
       {settingsOpen && (
         <SettingsPage
+          bridge={bridge}
+          onOpenSite={(site) => void closeSettings(site)}
+          onOpenNotifications={() => void openOverlay('notifications')}
+          t={t}
+          ui={ui}
           theme={theme}
           activeSite={state?.active ?? null}
+          languages={languages}
+          workspace={activeWorkspace}
+          pendingSites={pendingSites}
+          prompt={languagePrompt}
           loading={settingsLoading}
-          saving={settingsSaving}
+          saving={themeSaving || languageBusy || workspaceBusy}
+          onMemoryAction={runWorkspaceAction}
           closing={settingsClosing}
           loadFailed={settingsLoadFailed}
           notice={settingsNotice}
           onSelectTheme={(next) => void selectTheme(next)}
+          onSelectUiLanguage={(next) => void changeUiLanguage(next)}
+          onSelectWebLanguage={(next) => void changeWebLanguage(next)}
+          onSelectSiteLanguage={(site, next) => void changeSiteLanguage(site, next)}
+          onResolvePrompt={(choice) => void resolveLanguagePrompt(choice)}
+          onDismissPrompt={dismissLanguagePrompt}
           onClose={() => void closeSettings()}
           onRetryLoad={() => setLoadRevision((value) => value + 1)}
+        />
+      )}
+      {workspaceOpen && (
+        <WorkspacePage
+          t={t}
+          index={workspaceIndex}
+          loading={settingsLoading}
+          busy={workspaceBusy || languageBusy || themeSaving || Boolean(languagePrompt)}
+          closing={settingsClosing}
+          loadFailed={settingsLoadFailed}
+          notice={workspaceNotice}
+          onAction={runWorkspaceAction}
+          onNotice={setWorkspaceNotice}
+          onModalChange={handleWorkspaceModal}
+          onClose={() => void closeSettings()}
+          onRetryLoad={() => setLoadRevision((value) => value + 1)}
+        />
+      )}
+      {snippetsOpen && state && (
+        <SnippetsPage
+          bridge={bridge}
+          workspaceId={state.workspace}
+          ui={ui}
+          closing={settingsClosing}
+          onBusyChange={handleSnippetsBusy}
+          onClose={() => void closeSettings()}
+        />
+      )}
+      {notificationsOpen && state && (
+        <NotificationCenterOverlay
+          key={state.workspace}
+          bridge={bridge}
+          workspaceId={state.workspace}
+          workspaceName={shownWorkspace?.name}
+          ui={ui}
+          onOpenSite={(site) => void closeSettings(site)}
+          onOpenMail={(accountId, remoteId) => {
+            setTargetMailAccountId(accountId ?? null);
+            setTargetMailRemoteId(remoteId ?? null);
+            void bridge.openMail().catch(() => setRailNotice('rail.cannotOpenMail'));
+          }}
+          onClose={() => void closeSettings()}
         />
       )}
     </div>

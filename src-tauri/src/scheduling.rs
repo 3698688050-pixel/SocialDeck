@@ -4,6 +4,38 @@ use std::time::{Duration, Instant};
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(45);
 const SAVE_DELAY: Duration = Duration::from_millis(350);
 pub const IDLE_DELAY: Duration = Duration::from_secs(2);
+const TRIM_DELAY: Duration = Duration::from_secs(5);
+pub const RECHECK_DELAY: Duration = Duration::from_secs(30);
+pub const RELEASE_DELAY: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryStage {
+    LowerTarget,
+    Trim,
+    Release,
+}
+
+pub fn next_memory_step(
+    hidden_since: Option<Instant>,
+    defer_until: Option<Instant>,
+    loading: bool,
+    can_release: bool,
+    stage: MemoryStage,
+) -> Option<(Instant, MemoryStage)> {
+    let since = hidden_since?;
+    if loading {
+        return None;
+    }
+    let base_due = since
+        + match stage {
+            MemoryStage::LowerTarget => IDLE_DELAY,
+            MemoryStage::Trim => TRIM_DELAY,
+            MemoryStage::Release if can_release => RELEASE_DELAY,
+            MemoryStage::Release => return None,
+        };
+    let due = defer_until.map_or(base_due, |d| base_due.max(d));
+    Some((due, stage))
+}
 
 /// Coalesce short bursts of switches. Only acknowledge a successful rename.
 #[derive(Default)]
@@ -14,6 +46,11 @@ pub struct LastSite {
 }
 
 impl LastSite {
+    // Layout-only changes also need a write even when the focused site is unchanged.
+    pub fn changed(&mut self, site: Site, now: Instant) {
+        self.persisted = None;
+        self.pending = Some((site, now + SAVE_DELAY));
+    }
     pub fn select(&mut self, site: Site, now: Instant) {
         if self.persisted == Some(site) {
             self.pending = None;
@@ -126,5 +163,32 @@ mod tests {
         // Already persisted on exit: subsequent exit flush is a no-op.
         state.flush_on_exit(|_| panic!("already persisted"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn background_memory_stages_progress_monotonically_without_polling() {
+        let t0 = Instant::now();
+        use MemoryStage::*;
+        for (stage, delay) in [
+            (LowerTarget, IDLE_DELAY),
+            (Trim, TRIM_DELAY),
+            (Release, RELEASE_DELAY),
+        ] {
+            assert_eq!(next_memory_step(None, None, false, true, stage), None);
+            assert_eq!(next_memory_step(Some(t0), None, true, true, stage), None);
+            assert_eq!(
+                next_memory_step(Some(t0), None, false, true, stage),
+                Some((t0 + delay, stage))
+            );
+        }
+        assert_eq!(
+            next_memory_step(Some(t0), None, false, false, Release),
+            None
+        );
+        let deferred = t0 + RELEASE_DELAY + RECHECK_DELAY;
+        assert_eq!(
+            next_memory_step(Some(t0), Some(deferred), false, true, Release),
+            Some((deferred, Release))
+        );
     }
 }

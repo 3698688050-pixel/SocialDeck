@@ -56,7 +56,7 @@ pub fn mark_startup(stage: &str) {
     }
 }
 
-fn query(rail: &crate::View, js: &str) -> String {
+pub(super) fn query(rail: &crate::View, js: &str) -> String {
     let (tx, rx) = mpsc::channel();
     rail.eval_with_callback(js, move |result| {
         let _ = tx.send(result);
@@ -125,7 +125,7 @@ pub(super) fn exercise(host: &Host, c: &Control) {
     let marker = query(
         &rail,
         r#"(() => {
-      const buttons = Array.from(document.querySelectorAll('button.site-button'));
+      const buttons = Array.from(document.querySelectorAll('button.site-button:not(.mail)'));
       if (buttons.length !== 4 || buttons[3].ariaPressed !== 'true') return false;
       window.measureOne = i => {
         const button = buttons[i % 4];
@@ -199,6 +199,45 @@ pub(super) fn exercise(host: &Host, c: &Control) {
     std::io::stdout().flush().unwrap();
     if let Err(err) = validate_latencies(&recovery, 4, "resume") {
         panic!("{err}");
+    }
+    if std::env::var_os("SOCIALDECK_MEASURE_RELEASE").is_some() {
+        use super::ui03::click_selector;
+        click_selector(&rail, "settings", "button.settings-button");
+        click_selector(&rail, "automatic release", ".memory-settings input");
+        click_selector(&rail, "confirm", "[data-memory='confirm']");
+        super::ui03::wait_until(
+            &rail,
+            10,
+            "memory preference saved",
+            "document.querySelector('.memory-settings input')?.checked",
+        );
+        click_selector(&rail, "back", "button.settings-back");
+        let active = Site::Telegram as usize;
+        let before = wait(c, 10, |r| r.panel == crate::model::Panel::Rail);
+        assert_eq!(before.ids, loaded.ids);
+        println!("PERF waiting_for_release");
+        std::io::stdout().flush().unwrap();
+        thread::sleep(Duration::from_secs(115));
+        assert_eq!(wait(c, 3, |_| true).ids, loaded.ids);
+        let after = wait(c, 20, |r| r.ids.iter().flatten().count() == 1);
+        assert_eq!(after.ids[active], loaded.ids[active]);
+        assert_eq!(after.phases[active], Some(Phase::Ready));
+        println!("PERF released=3");
+        std::io::stdout().flush().unwrap();
+        let mut sampled = String::new();
+        std::io::stdin().read_line(&mut sampled).unwrap();
+        assert_eq!(sampled.trim(), "sampled");
+        c.choose(Site::Whatsapp, false).unwrap();
+        let reopened = wait(c, 55, |r| {
+            r.active == Some(Site::Whatsapp) && r.phases[0] == Some(Phase::Ready)
+        });
+        assert_ne!(reopened.ids[0], loaded.ids[0]);
+        c.choose(Site::Telegram, false).unwrap();
+        assert_eq!(
+            wait(c, 8, |r| r.active == Some(Site::Telegram)).ids[active],
+            loaded.ids[active]
+        );
+        println!("PERF reopened=whatsapp");
     }
 }
 
