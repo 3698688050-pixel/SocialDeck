@@ -1461,6 +1461,14 @@ pub fn apply_with_store(
             }
             delete_all_credentials(store, &scope)?;
             index.delete(&scope)?;
+            let web_dir = root
+                .join("mail")
+                .join("web")
+                .join(scope.workspace_id.as_str())
+                .join(scope.account_id.as_str());
+            if web_dir.exists() {
+                let _ = std::fs::remove_dir_all(&web_dir);
+            }
         }
     }
 

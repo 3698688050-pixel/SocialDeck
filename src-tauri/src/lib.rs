@@ -19,6 +19,7 @@ mod smoke;
 mod snippets;
 mod storage;
 mod transfers;
+mod transition;
 mod workspace;
 
 use model::{local, Layout, Site, Snapshot};
@@ -52,6 +53,7 @@ enum Event {
     Resize,
     Quit,
     Browser(workspace::WorkspaceId, Site, u64, native::Signal),
+    RestorePeer(workspace::WorkspaceId, Site, u64),
     WebNotice(
         workspace::WorkspaceId,
         Site,
@@ -467,6 +469,8 @@ pub fn run() {
             };
             let store = SettingsStore::open(root.clone(), index.legacy);
             let theme = store.current().unwrap_or_default().theme;
+            #[cfg(feature = "smoke")]
+            smoke::mark_startup("preflight_done");
             app.manage(store);
             app.manage(control.clone());
             let host = WindowBuilder::new(app, "host")
@@ -482,11 +486,18 @@ pub fn run() {
                 .ok_or("invalid size")?
                 .full();
             let events = control.clone();
+            let tray_host = host.clone();
             host.on_window_event(move |event| match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
+                    transition::cancel();
+                    if std::env::var("SOCIALDECK_TRAY").as_deref() == Ok("1") {
+                        let _ = tray_host.hide();
+                        return;
+                    }
                     events.quit();
                 }
+                WindowEvent::Moved(_) => transition::follow_owner(),
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
                     if !events.pending.resizing.swap(true, Ordering::AcqRel) =>
                 {
@@ -517,7 +528,7 @@ pub fn run() {
             } else { shell_path };
             let rail = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
                 .data_directory(shell_path)
-                .additional_browser_args(memory::BROWSER_ARGS)
+                .additional_browser_args(memory::browser_args())
                 .background_color(background)
                 .on_navigation(local)
                 .on_new_window(|_, _| NewWindowResponse::Deny);
@@ -527,6 +538,8 @@ pub fn run() {
             if !native::verified(&shell, shell_dir.id, true) {
                 startup_error("侧栏实际数据目录核验失败，已禁止所有站点联网。请检查 WebView2 数据目录设置后重试。")
             }
+            #[cfg(feature = "smoke")]
+            smoke::mark_startup("shell_ready");
             app.manage(shell_dir);
             instance.listen(host.clone());
             host.set_title("SocialDeck")?;

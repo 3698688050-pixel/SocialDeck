@@ -50,6 +50,7 @@ impl Tab {
         self.hidden_since = None;
         self.defer_until = None;
         self.stage = MemoryStage::LowerTarget;
+        let _ = memory::resume(&self.view);
         if self.low_memory && memory::target(&self.view, false) {
             self.low_memory = false;
         }
@@ -190,6 +191,7 @@ pub(crate) struct EmbeddedWebmail {
 }
 
 pub(crate) struct Manager {
+    glass: crate::transition::Mode,
     notifications: crate::notifications::Hub,
     mail_epoch: u64,
     webmail_windows: std::collections::HashMap<String, (Host, crate::storage::Profile)>,
@@ -211,6 +213,45 @@ pub(crate) struct Manager {
     pub(crate) issue: Option<(Site, Phase)>,
     selection: LastSite,
     published: Option<Snapshot>,
+    startup_site: Site,
+    startup_instance: Option<u64>,
+    recovery_generation: u64,
+    deferred_init_due: Option<Instant>,
+    deferred_initialized: bool,
+}
+
+#[cfg(feature = "smoke")]
+fn perf_mark(stage: &str) {
+    crate::smoke::mark_startup(stage);
+}
+
+#[cfg(not(feature = "smoke"))]
+fn perf_mark(_: &str) {}
+
+fn mail_entry_mode() -> &'static str {
+    match std::env::var("SOCIALDECK_MAIL_ENTRY_MODE").as_deref() {
+        Ok("gmail-primary") => "gmail-primary",
+        _ => "workspace",
+    }
+}
+
+pub(crate) fn allows_gmail_url(url: &tauri::Url) -> bool {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    matches!(
+        url.host_str(),
+        Some(
+            "mail.google.com"
+                | "accounts.google.com"
+                | "myaccount.google.com"
+                | "accounts.youtube.com"
+        )
+    ) || url.host_str().is_some_and(|h| {
+        h.ends_with(".google.com")
+            || h.ends_with(".gstatic.com")
+            || h.ends_with(".googleusercontent.com")
+    })
 }
 
 impl Manager {
@@ -230,12 +271,15 @@ impl Manager {
                 )
             })
             .collect();
+        let deck = Deck::restore(index.current());
+        let startup_site = deck.focused();
         Self {
+            glass: crate::transition::Mode::current(),
             notifications: crate::notifications::Hub::new(&root, &index.active, control.tx.clone()),
             mail_epoch: 0,
             webmail_windows: std::collections::HashMap::new(),
             embedded_webmail: None,
-            deck: Deck::restore(index.current()),
+            deck,
             collapsed: false,
             index,
             applied,
@@ -252,6 +296,11 @@ impl Manager {
             issue: None,
             selection: LastSite::default(),
             published: None,
+            startup_site,
+            startup_instance: None,
+            recovery_generation: 0,
+            deferred_init_due: None,
+            deferred_initialized: false,
         }
     }
     fn tab(&self, site: Site) -> Option<&Tab> {
@@ -264,6 +313,8 @@ impl Manager {
         };
         let tab = self.tab(target);
         let next = Snapshot {
+            glass_transition: self.glass,
+            mail_entry_mode: mail_entry_mode(),
             deck: self.deck_snapshot(),
             workspace: self.index.active.clone(),
             active: self.active,
@@ -321,7 +372,7 @@ impl Manager {
             WebviewUrl::External("about:blank".parse().unwrap()),
         )
         .data_directory(dir)
-        .additional_browser_args(memory::BROWSER_ARGS)
+        .additional_browser_args(memory::browser_args())
         .focused(false)
         .on_navigation(move |url| {
             #[cfg(feature = "smoke")]
@@ -373,6 +424,10 @@ impl Manager {
         {
             let _ = view.close();
             return Err(Phase::Failed);
+        }
+        if self.startup_instance.is_none() && site == self.startup_site {
+            self.startup_instance = Some(instance);
+            perf_mark("first_site_created");
         }
         let now = Instant::now();
         Ok(Tab {
@@ -456,9 +511,14 @@ impl Manager {
             })
             .chain(self.selection.deadline())
             .chain(self.notifications.deadline())
+            .chain(self.deferred_init_due)
             .min()
     }
     fn service_timers(&mut self, now: Instant) {
+        if self.deferred_init_due.is_some_and(|due| due <= now) {
+            self.deferred_init_due = None;
+            self.initialize_notifications();
+        }
         self.notifications.service(now);
         let mut changed = false;
         if self.selection.deadline().is_some_and(|due| due <= now) {
@@ -501,6 +561,7 @@ impl Manager {
                 MemoryStage::Trim => {
                     if !tab.is_downloading() && memory::quiet_and_hidden(&tab.view) {
                         memory::trim_hidden(&tab.view);
+                        memory::suspend_hidden(&tab.view);
                     }
                     tab.stage = MemoryStage::Release;
                 }
@@ -520,6 +581,28 @@ impl Manager {
                 tab.gate
                     .change(self.notifications.permission(&self.index.active, site));
             }
+        }
+    }
+    fn maybe_mark_deferred_initialized(&mut self) {
+        if !self.deferred_initialized && self.notifications.is_open() {
+            self.deferred_initialized = true;
+            self.update_gates();
+            perf_mark("deferred_init");
+        }
+    }
+    fn initialize_notifications(&mut self) {
+        if !self.root.join("mail/index.sqlite3").exists() {
+            return;
+        }
+        let _ = self.notifications.ensure_open();
+        self.maybe_mark_deferred_initialized();
+    }
+    fn schedule_deferred_notifications(&mut self) {
+        if self.root.join("mail/index.sqlite3").exists()
+            && !self.notifications.is_open()
+            && self.deferred_init_due.is_none()
+        {
+            self.deferred_init_due = Some(Instant::now() + Duration::from_secs(3));
         }
     }
     fn mail_allowed(&self, workspace: &WorkspaceId) -> bool {
@@ -592,15 +675,17 @@ impl Manager {
         let instance = self.next_instance;
         let allowed_origin = url.origin();
         let allowed_scheme = url.scheme().to_owned();
+        let gmail_mode = mail_entry_mode() == "gmail-primary" && allows_gmail_url(&url);
         let builder = WebviewBuilder::new(
             format!("mail-web-{instance}"),
             WebviewUrl::External("about:blank".parse().unwrap()),
         )
         .data_directory(profile.path.clone())
-        .additional_browser_args(memory::BROWSER_ARGS)
+        .additional_browser_args(memory::browser_args())
         .focused(false)
         .on_navigation(move |target| {
             target.scheme() == "about"
+                || (gmail_mode && allows_gmail_url(target))
                 || (target.scheme() == allowed_scheme
                     && target.username().is_empty()
                     && target.password().is_none()
@@ -633,8 +718,14 @@ impl Manager {
             .header(None);
         let header: native::LanguageHeader = std::sync::Arc::new(std::sync::Mutex::new(lang));
         if view.hide().is_err()
-            || native::attach_webmail(&view, self.control.tx.clone(), header.clone(), url.clone())
-                .is_err()
+            || native::attach_webmail(
+                &view,
+                self.control.tx.clone(),
+                header.clone(),
+                url.clone(),
+                gmail_mode,
+            )
+            .is_err()
             || view.navigate(url).is_err()
         {
             let _ = view.close();
@@ -697,7 +788,7 @@ impl Manager {
             WebviewUrl::External("about:blank".parse().unwrap()),
         )
         .data_directory(profile.path.clone())
-        .additional_browser_args(memory::BROWSER_ARGS)
+        .additional_browser_args(memory::browser_args())
         .on_navigation(move |target| {
             target.scheme() == "about"
                 || (target.scheme() == "https"
@@ -786,11 +877,45 @@ impl Manager {
                         }
                     }
                 }
-                Event::Deck(workspace, active, action, reply) => {
-                    let result = if workspace != self.index.active
-                        || self.panel != Panel::Rail
-                        || self.active != active
+                Event::RestorePeer(workspace, site, generation) => {
+                    if workspace != self.index.active
+                        || generation != self.recovery_generation
+                        || !self.deck.split
+                        || !self.deck.contains(site)
+                        || self.control.superseded(site)
                     {
+                        continue;
+                    }
+                    if self.tab(site).is_none() {
+                        if let Err(reason) = self.ensure(site) {
+                            self.issue = Some((site, reason));
+                        } else if self.place(self.deck, self.panel, false, None).is_ok() {
+                            perf_mark("split_peer_ready");
+                        }
+                    }
+                }
+                Event::Deck(workspace, active, action, reply) => {
+                    let result = if workspace != self.index.active {
+                        Err("stale_deck")
+                    } else if self.panel == Panel::Mail {
+                        if let Some(webmail) = self.embedded_webmail.as_ref() {
+                            if matches!(
+                                action,
+                                deck::Action::Back
+                                    | deck::Action::Forward
+                                    | deck::Action::Reload
+                                    | deck::Action::Home
+                            ) {
+                                let home = "https://accounts.google.com/ServiceLogin?service=mail&passive=true&continue=https%3A%2F%2Fmail.google.com%2Fmail%2F".parse().unwrap();
+                                native::navigate_raw(&webmail.view, action, home)
+                                    .map_err(|_| "navigation_failed")
+                            } else {
+                                Err("stale_deck")
+                            }
+                        } else {
+                            Err("stale_deck")
+                        }
+                    } else if self.panel != Panel::Rail || self.active != active {
                         Err("stale_deck")
                     } else {
                         self.deck_action(action)
@@ -811,6 +936,8 @@ impl Manager {
                             &self.index.active,
                             self.control.tx.clone(),
                         );
+                        self.deferred_init_due = None;
+                        self.deferred_initialized = false;
                         self.update_gates();
                     }
                     self.publish();
@@ -838,6 +965,7 @@ impl Manager {
                     }
                     let mut result = self.notifications.action(action);
                     self.update_gates();
+                    self.maybe_mark_deferred_initialized();
                     if let Ok(status) = &mut result {
                         for site in Site::ALL {
                             if let Some(tab) = self.tab(site) {
@@ -1093,6 +1221,16 @@ impl Manager {
                     else {
                         continue;
                     };
+                    let startup = site == self.startup_site && self.startup_instance == Some(id);
+                    let schedule_deferred = startup && matches!(&signal, Signal::Completed(..));
+                    if startup {
+                        match &signal {
+                            Signal::Started(_) => perf_mark("first_site_nav_start"),
+                            Signal::Document(_) => perf_mark("first_site_dom_ready"),
+                            Signal::Completed(..) => perf_mark("first_site_completed"),
+                            _ => {}
+                        }
+                    }
                     match signal {
                         Signal::Focus
                         | Signal::Shortcut(_)
@@ -1113,6 +1251,9 @@ impl Manager {
                                 tab.reset_hidden_timer(Instant::now());
                             }
                         }
+                    }
+                    if schedule_deferred {
+                        self.schedule_deferred_notifications();
                     }
                     if !self.deck.contains(site) {
                         continue;
@@ -1154,7 +1295,40 @@ impl Manager {
                     continue;
                 }
                 Event::OpenMail(reply) => {
-                    let result = self.show_mail();
+                    let result = self.show_mail().and_then(|()| {
+                        if mail_entry_mode() == "gmail-primary" {
+                            let ws: crate::mail::MailWorkspaceId = self
+                                .index
+                                .active
+                                .as_str()
+                                .to_owned()
+                                .try_into()
+                                .map_err(|_| "stale_workspace")?;
+                            let account_id: crate::mail::MailAccountId =
+                                "00000000-0000-4000-8000-000000000005"
+                                    .to_owned()
+                                    .try_into()
+                                    .map_err(|_| "gmail_init_failed")?;
+                            const GMAIL_LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?service=mail&passive=true&continue=https%3A%2F%2Fmail.google.com%2Fmail%2F";
+                            let account = crate::mail::MailAccount {
+                                scope: crate::mail::AccountScope {
+                                    workspace_id: ws,
+                                    account_id,
+                                },
+                                display_name: "Gmail".into(),
+                                address: "gmail@google.com".into(),
+                                connection: crate::mail::MailConnection::Web {
+                                    url: Some(GMAIL_LOGIN_URL.into()),
+                                },
+                                created_at_ms: 0,
+                                oauth: None,
+                                bridge: None,
+                            };
+                            self.open_embedded_webmail(&account, GMAIL_LOGIN_URL, 52)?;
+                        }
+                        Ok(())
+                    });
+                    self.initialize_notifications();
                     let succeeded = result.is_ok();
                     let _ = reply.send(result);
                     if succeeded {

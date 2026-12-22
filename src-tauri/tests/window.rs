@@ -11,6 +11,13 @@ mod fixture;
 static WINDOW_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
+#[ignore = "shows an isolated WebView2 window on an interactive Windows desktop"]
+fn glass_overlay() {
+    let _serial = WINDOW_TEST.lock().unwrap_or_else(|err| err.into_inner());
+    fixture::verify_glass();
+}
+
+#[test]
 fn isolates_workspaces_and_language() {
     let _serial = WINDOW_TEST.lock().unwrap_or_else(|err| err.into_inner());
     fixture::verify();

@@ -24,6 +24,10 @@ impl Drop for Server {
 }
 
 fn start_server() -> Server {
+    serve("")
+}
+
+fn serve(style: &'static str) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
@@ -84,7 +88,7 @@ fn start_server() -> Server {
                     )
                 } else {
                     format!(
-                        "<!doctype html><title>{language}</title><body><input id=\"editor\" value=\"\" /><a id=\"go-next\" href=\"/x/next\">next</a><a id=\"go-download\" href=\"/x/download\">download</a><a id=\"go-ext\" href=\"https://example.org/ext\">ext</a></body>"
+                        "<!doctype html><title>{language}</title>{style}<body><input id=\"editor\" value=\"\" /><a id=\"go-next\" href=\"/x/next\">next</a><a id=\"go-download\" href=\"/x/download\">download</a><a id=\"go-ext\" href=\"https://example.org/ext\">ext</a></body>"
                     )
                 };
                 let _ = write!(
@@ -248,6 +252,53 @@ pub fn verify_ui03() {
     }
     drop(server);
     cleanup_root(&root);
+}
+
+pub fn verify_glass() {
+    let server = serve("<style>html{background:rgb(96,144,144)}</style>");
+    for (mode, gpu) in [
+        ("native-overlay", true),
+        ("native-overlay", false),
+        ("shell-backdrop", true),
+        ("off", true),
+    ] {
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+            .to_string();
+        let root = std::env::temp_dir().join(format!("SocialDeck-smoke-{id}"));
+        fs::create_dir(&root).unwrap();
+        let theme = if gpu { "dark" } else { "light" };
+        fs::write(
+            root.join("settings.json"),
+            format!(r#"{{"theme":"{theme}"}}"#),
+        )
+        .unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_socialdeck"));
+        cmd.env("SOCIALDECK_TEST_ID", &id)
+            .env("SOCIALDECK_LOCAL_PORT", server.addr.port().to_string())
+            .env("SOCIALDECK_GLASS_TRANSITION", mode)
+            .arg("glass");
+        if !gpu {
+            cmd.env("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-gpu");
+        }
+        println!("glass mode={mode} theme={theme} disable_gpu={}", !gpu);
+        let mut child = cmd.spawn().unwrap();
+        let start = Instant::now();
+        let result = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(60) {
+                let _ = child.kill();
+                break child.wait().unwrap();
+            }
+            thread::sleep(Duration::from_millis(100));
+        };
+        cleanup_root(&root);
+        assert!(result.success(), "glass {mode}: {result}");
+    }
 }
 
 /// Drive Round 04 split panes, navigation, shortcuts, downloads, 50 switches, and restart.

@@ -210,8 +210,8 @@ export function BrowserDeck({ deck, ui, busy, onAction }: Props) {
           </div>
         );
       })}
-      <div aria-hidden="true" className="deck-frame" data-active={!divided || active === left} />
-      {divided && <div aria-hidden="true" className="deck-frame deck-right" data-active={active === right} />}
+      <div key={divided ? left.site : active.site} aria-hidden="true" className="deck-frame" data-active={!divided || active === left} />
+      {divided && <div key={right.site} aria-hidden="true" className="deck-frame deck-right" data-active={active === right} />}
       {divided && <Divider deck={deck} ui={ui} busy={busy} onAction={onAction} />}
     </section>
   );

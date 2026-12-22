@@ -1,13 +1,15 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useState, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 import type { AppBridge } from './bridge';
 import { tauriBridge } from './bridge';
 import {
+  ArrowLeftIcon,
   BellIcon,
   BrandIcon,
   ChevronDownIcon,
   DisconnectedIcon,
   GearIcon,
+  GmailIcon,
   MailIcon,
   RefreshIcon,
   SnippetsIcon,
@@ -15,12 +17,25 @@ import {
   WorkspaceIcon,
 } from './icons';
 import type { PromptChoice } from './SettingsPage';
-import { SettingsPage } from './SettingsPage';
-import { WorkspacePage } from './WorkspacePage';
 import { BrowserDeck } from './BrowserDeck';
-import { SnippetsPage } from './SnippetsPage';
-import { NotificationCenterOverlay } from './NotificationCenterPage';
-import { MailWorkspacePage } from './MailWorkspacePage';
+
+const SettingsPage = lazy(() =>
+  import('./SettingsPage').then((module) => ({ default: module.SettingsPage })),
+);
+const WorkspacePage = lazy(() =>
+  import('./WorkspacePage').then((module) => ({ default: module.WorkspacePage })),
+);
+const SnippetsPage = lazy(() =>
+  import('./SnippetsPage').then((module) => ({ default: module.SnippetsPage })),
+);
+const NotificationCenterOverlay = lazy(() =>
+  import('./NotificationCenterPage').then((module) => ({
+    default: module.NotificationCenterOverlay,
+  })),
+);
+const MailWorkspacePage = lazy(() =>
+  import('./MailWorkspacePage').then((module) => ({ default: module.MailWorkspacePage })),
+);
 import type { RemoteMessageId } from './mail';
 import type {
   DeckAction,
@@ -167,6 +182,7 @@ function Rail({
   const targetName = state ? SITE_NAMES[state.target] : undefined;
   const navDisabled = error || busy;
   const workspaceDisabled = error || !state || busy;
+  const selectedIndex = mailOpen ? SITE_ORDER.length : state?.active && SITE_ORDER.indexOf(state.active);
 
   return (
     <aside className="rail" aria-label="SocialDeck">
@@ -195,6 +211,10 @@ function Rail({
       </button>
 
       <nav className="platforms" aria-label={t('rail.navPlatforms')}>
+        {selectedIndex != null && (
+          <span aria-hidden="true" className="rail-capsule"
+            style={{ '--selection-index': selectedIndex } as CSSProperties} />
+        )}
         {SITE_ORDER.map((id) => (
           <PlatformButton key={id} id={id} selected={!mailOpen && state?.active === id}
             disabled={navDisabled} onRequest={onRequest} />
@@ -203,13 +223,13 @@ function Rail({
           type="button"
           className="site-button mail"
           aria-pressed={mailOpen}
-          title={`${t('rail.mail')} · Ctrl+5`}
+          title={`${state?.mail_entry_mode === 'gmail-primary' ? 'Gmail' : t('rail.mail')} · Ctrl+5`}
           aria-keyshortcuts="Control+5"
           disabled={error || !state || busy}
           onClick={onToggleMail}
         >
-          <MailIcon />
-          <span className="site-name">{t('rail.mail')}</span>
+          {state?.mail_entry_mode === 'gmail-primary' ? <GmailIcon /> : <MailIcon />}
+          <span className="site-name">{state?.mail_entry_mode === 'gmail-primary' ? 'Gmail' : t('rail.mail')}</span>
         </button>
       </nav>
 
@@ -322,6 +342,8 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
   const [snippetsBusy, setSnippetsBusy] = useState(false);
   const [targetMailAccountId, setTargetMailAccountId] = useState<string | null>(null);
   const [targetMailRemoteId, setTargetMailRemoteId] = useState<RemoteMessageId | null>(null);
+  const [showOtherMail, setShowOtherMail] = useState(false);
+  const [optimisticActive, setOptimisticActive] = useState<SiteId | null>(null);
 
   const ui = resolveUiLanguage(languages.ui, systemLocale);
   const t = useMemo(() => makeTranslator(ui), [ui]);
@@ -331,6 +353,10 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
   const workspaceOpen = overlayOpen && overlay === 'workspaces';
   const snippetsOpen = overlayOpen && overlay === 'snippets';
   const notificationsOpen = overlayOpen && overlay === 'notifications';
+
+  useEffect(() => {
+    if (optimisticActive && state?.active === optimisticActive) setOptimisticActive(null);
+  }, [state?.active, optimisticActive]);
 
   const applyWorkspace = useCallback((value: WorkspaceState) => {
     setWorkspaceIndex(value.index);
@@ -443,7 +469,11 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
   const request = useCallback((site: SiteId, retry = false) => {
     if (connectionError || panelBusy) return;
     setRailNotice(undefined);
-    (retry ? bridge.retrySite(site) : bridge.selectSite(site)).catch(() => setConnectionError(true));
+    if (!retry) setOptimisticActive(site);
+    (retry ? bridge.retrySite(site) : bridge.selectSite(site)).catch(() => {
+      setOptimisticActive(null);
+      setConnectionError(true);
+    });
   }, [bridge, connectionError, panelBusy]);
 
   const toggleMail = useCallback(() => {
@@ -452,15 +482,22 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
     if (mailOpen) {
       setTargetMailAccountId(null);
       setTargetMailRemoteId(null);
+      setShowOtherMail(false);
     }
     (mailOpen ? bridge.closeMail() : bridge.openMail()).catch(() => {
       setRailNotice(mailOpen ? 'rail.cannotClose' : 'rail.cannotOpenMail');
     });
   }, [bridge, connectionError, mailOpen, panelBusy, state]);
 
+  const gmailPrimaryActive = mailOpen && state?.mail_entry_mode === 'gmail-primary' && !showOtherMail;
+
   const runDeck = useCallback(async (action: DeckAction) => {
-    if (!state || overlayOpen || mailOpen || panelBusy || connectionError) return;
-    if (!state.active && (action.kind === 'back' || action.kind === 'forward' || action.kind === 'reload' || action.kind === 'home' || action.kind === 'split')) {
+    if (!state || overlayOpen || panelBusy || connectionError) return;
+    if (mailOpen && !gmailPrimaryActive) return;
+    if (gmailPrimaryActive && action.kind !== 'back' && action.kind !== 'forward' && action.kind !== 'reload' && action.kind !== 'home') {
+      return;
+    }
+    if (!gmailPrimaryActive && !state.active && (action.kind === 'back' || action.kind === 'forward' || action.kind === 'reload' || action.kind === 'home' || action.kind === 'split')) {
       return;
     }
     setRailNotice(undefined);
@@ -472,7 +509,7 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
     } finally {
       setDeckBusy(false);
     }
-  }, [bridge, state, overlayOpen, mailOpen, panelBusy, connectionError]);
+  }, [bridge, state, overlayOpen, mailOpen, gmailPrimaryActive, panelBusy, connectionError]);
 
   useLayoutEffect(() => {
     if (overlayOpen || panelBusy || !state?.active) return;
@@ -489,14 +526,14 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
         if (!event.repeat) toggleMail();
         return;
       }
-      if (mailOpen) return;
+      if (mailOpen && !gmailPrimaryActive) return;
       const kind = event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'r' ? 'reload'
         : event.altKey && !event.ctrlKey ? ({ArrowLeft: 'back', ArrowRight: 'forward', Home: 'home'} as const)[event.key as 'ArrowLeft' | 'ArrowRight' | 'Home'] : undefined;
       if (kind) { event.preventDefault(); if (!event.repeat) void runDeck({kind}); }
     }
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [overlayOpen, mailOpen, panelBusy, state?.active, request, toggleMail, runDeck]);
+  }, [overlayOpen, mailOpen, gmailPrimaryActive, panelBusy, state?.active, request, toggleMail, runDeck]);
 
   async function openOverlay(next: Overlay) {
     if (connectionError || !state || panelBusy) return;
@@ -768,10 +805,10 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
   const activeWorkspace = workspaceIndex?.spaces.find((space) => space.id === workspaceIndex.active);
 
   return (
-    <div className="app-frame">
+    <div className="app-frame" data-glass={state?.glass_transition ?? 'off'}>
       <Rail
         t={t}
-        state={state}
+        state={state && optimisticActive ? { ...state, active: optimisticActive } : state}
         error={connectionError}
         railNotice={railNotice}
         mailOpen={mailOpen}
@@ -794,86 +831,150 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
           busy={panelBusy || connectionError} onAction={runDeck} />
       )}
       {mailOpen && state && (
-        <MailWorkspacePage
-          key={state.workspace}
-          bridge={bridge}
-          workspaceId={state.workspace}
-          ui={ui}
-          initialAccountId={targetMailAccountId}
-          initialRemoteId={targetMailRemoteId}
-          onClose={() => void toggleMail()}
-        />
+        state.mail_entry_mode === 'gmail-primary' && !showOtherMail ? (
+          <section className="browser-deck" data-layout="single" aria-label="Gmail" aria-busy={deckBusy}>
+            <div className="deck-bar" data-side="left" data-focused="true">
+              <div className="deck-nav">
+                <button type="button" data-deck="back" aria-label="后退 · Gmail" title="后退 · Gmail (Alt+←)"
+                  disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'back' })}>
+                  <ArrowLeftIcon />
+                </button>
+                <button type="button" data-deck="forward" aria-label="前进 · Gmail" title="前进 · Gmail (Alt+→)"
+                  disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'forward' })}>
+                  <ArrowLeftIcon />
+                </button>
+                <button type="button" data-deck="reload" aria-label="刷新 · Gmail" title="刷新 · Gmail (Ctrl+R)"
+                  disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'reload' })}>
+                  <RefreshIcon size={16} />
+                </button>
+                <button type="button" data-deck="home" aria-label="Gmail 首页" title="Gmail 首页 (Alt+Home)"
+                  disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'home' })}>
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3 11 12 3l9 8m-16-1v10h5v-6h4v6h5V10" />
+                  </svg>
+                </button>
+              </div>
+              <button type="button" className="deck-title" aria-pressed="true" title="Gmail · mail.google.com">
+                <span className="deck-status" data-phase="ready" />
+                <span className="deck-identity"><strong>Gmail</strong><bdi>mail.google.com</bdi></span>
+              </button>
+              <div className="deck-layout">
+                <button type="button" className="deck-pill-btn" disabled={panelBusy || connectionError}
+                  onClick={() => {
+                    void bridge.mailWorkspace(state.workspace, { kind: 'closeEmbeddedWebmail' }).catch(() => {});
+                    setShowOtherMail(true);
+                  }}>
+                  其他邮箱
+                </button>
+                <button type="button" className="deck-pill-btn primary" disabled={panelBusy || connectionError}
+                  onClick={() => void toggleMail()}>
+                  返回平台
+                </button>
+              </div>
+            </div>
+            <div key="gmail" aria-hidden="true" className="deck-frame" data-active="true" />
+          </section>
+        ) : (
+          <Suspense fallback={<div className="mail-loading" aria-hidden="true"><span className="spinner" /></div>}>
+            <MailWorkspacePage
+              key={state.workspace}
+              bridge={bridge}
+              workspaceId={state.workspace}
+              ui={ui}
+              initialAccountId={targetMailAccountId}
+              initialRemoteId={targetMailRemoteId}
+              onClose={() => {
+                if (state.mail_entry_mode === 'gmail-primary') {
+                  setShowOtherMail(false);
+                  void bridge.openMail().catch(() => setRailNotice('rail.cannotOpenMail'));
+                } else {
+                  void toggleMail();
+                }
+              }}
+            />
+          </Suspense>
+        )
       )}
       {settingsOpen && (
-        <SettingsPage
-          bridge={bridge}
-          onOpenSite={(site) => void closeSettings(site)}
-          onOpenNotifications={() => void openOverlay('notifications')}
-          t={t}
-          ui={ui}
-          theme={theme}
-          activeSite={state?.active ?? null}
-          languages={languages}
-          workspace={activeWorkspace}
-          pendingSites={pendingSites}
-          prompt={languagePrompt}
-          loading={settingsLoading}
-          saving={themeSaving || languageBusy || workspaceBusy}
-          onMemoryAction={runWorkspaceAction}
-          closing={settingsClosing}
-          loadFailed={settingsLoadFailed}
-          notice={settingsNotice}
-          onSelectTheme={(next) => void selectTheme(next)}
-          onSelectUiLanguage={(next) => void changeUiLanguage(next)}
-          onSelectWebLanguage={(next) => void changeWebLanguage(next)}
-          onSelectSiteLanguage={(site, next) => void changeSiteLanguage(site, next)}
-          onResolvePrompt={(choice) => void resolveLanguagePrompt(choice)}
-          onDismissPrompt={dismissLanguagePrompt}
-          onClose={() => void closeSettings()}
-          onRetryLoad={() => setLoadRevision((value) => value + 1)}
-        />
+        <Suspense fallback={null}>
+          <SettingsPage
+            bridge={bridge}
+            onOpenSite={(site) => void closeSettings(site)}
+            onOpenNotifications={() => void openOverlay('notifications')}
+            t={t}
+            ui={ui}
+            theme={theme}
+            activeSite={state?.active ?? null}
+            languages={languages}
+            workspace={activeWorkspace}
+            pendingSites={pendingSites}
+            prompt={languagePrompt}
+            loading={settingsLoading}
+            saving={themeSaving || languageBusy || workspaceBusy}
+            onMemoryAction={runWorkspaceAction}
+            closing={settingsClosing}
+            loadFailed={settingsLoadFailed}
+            notice={settingsNotice}
+            onSelectTheme={(next) => void selectTheme(next)}
+            onSelectUiLanguage={(next) => void changeUiLanguage(next)}
+            onSelectWebLanguage={(next) => void changeWebLanguage(next)}
+            onSelectSiteLanguage={(site, next) => void changeSiteLanguage(site, next)}
+            onResolvePrompt={(choice) => void resolveLanguagePrompt(choice)}
+            onDismissPrompt={dismissLanguagePrompt}
+            onClose={() => void closeSettings()}
+            onRetryLoad={() => setLoadRevision((value) => value + 1)}
+          />
+        </Suspense>
       )}
       {workspaceOpen && (
-        <WorkspacePage
-          t={t}
-          index={workspaceIndex}
-          loading={settingsLoading}
-          busy={workspaceBusy || languageBusy || themeSaving || Boolean(languagePrompt)}
-          closing={settingsClosing}
-          loadFailed={settingsLoadFailed}
-          notice={workspaceNotice}
-          onAction={runWorkspaceAction}
-          onNotice={setWorkspaceNotice}
-          onModalChange={handleWorkspaceModal}
-          onClose={() => void closeSettings()}
-          onRetryLoad={() => setLoadRevision((value) => value + 1)}
-        />
+        <Suspense fallback={null}>
+          <WorkspacePage
+            t={t}
+            index={workspaceIndex}
+            loading={settingsLoading}
+            busy={workspaceBusy || languageBusy || themeSaving || Boolean(languagePrompt)}
+            closing={settingsClosing}
+            loadFailed={settingsLoadFailed}
+            notice={workspaceNotice}
+            onAction={runWorkspaceAction}
+            onNotice={setWorkspaceNotice}
+            onModalChange={handleWorkspaceModal}
+            onClose={() => void closeSettings()}
+            onRetryLoad={() => setLoadRevision((value) => value + 1)}
+          />
+        </Suspense>
       )}
       {snippetsOpen && state && (
-        <SnippetsPage
-          bridge={bridge}
-          workspaceId={state.workspace}
-          ui={ui}
-          closing={settingsClosing}
-          onBusyChange={handleSnippetsBusy}
-          onClose={() => void closeSettings()}
-        />
+        <Suspense fallback={null}>
+          <SnippetsPage
+            bridge={bridge}
+            workspaceId={state.workspace}
+            ui={ui}
+            closing={settingsClosing}
+            onBusyChange={handleSnippetsBusy}
+            onClose={() => void closeSettings()}
+          />
+        </Suspense>
       )}
       {notificationsOpen && state && (
-        <NotificationCenterOverlay
-          key={state.workspace}
-          bridge={bridge}
-          workspaceId={state.workspace}
-          workspaceName={shownWorkspace?.name}
-          ui={ui}
-          onOpenSite={(site) => void closeSettings(site)}
-          onOpenMail={(accountId, remoteId) => {
-            setTargetMailAccountId(accountId ?? null);
-            setTargetMailRemoteId(remoteId ?? null);
-            void bridge.openMail().catch(() => setRailNotice('rail.cannotOpenMail'));
-          }}
-          onClose={() => void closeSettings()}
-        />
+        <Suspense fallback={null}>
+          <NotificationCenterOverlay
+            key={state.workspace}
+            bridge={bridge}
+            workspaceId={state.workspace}
+            workspaceName={shownWorkspace?.name}
+            ui={ui}
+            onOpenSite={(site) => void closeSettings(site)}
+            onOpenMail={(accountId, remoteId) => {
+              setTargetMailAccountId(accountId ?? null);
+              setTargetMailRemoteId(remoteId ?? null);
+              setShowOtherMail(true);
+              void bridge.openMail().catch(() => setRailNotice('rail.cannotOpenMail'));
+            }}
+            onClose={() => void closeSettings()}
+          />
+        </Suspense>
       )}
     </div>
   );

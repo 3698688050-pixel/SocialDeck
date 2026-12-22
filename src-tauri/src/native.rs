@@ -125,11 +125,15 @@ fn external_uri(raw: String, site: Site) -> Option<Signal> {
 }
 
 pub fn navigate(view: &View, site: Site, action: crate::deck::Action) -> Result<(), ()> {
+    let home = site.home();
+    #[cfg(feature = "smoke")]
+    let home = crate::smoke::local_url(site).unwrap_or(home);
+    navigate_raw(view, action, home)
+}
+
+pub fn navigate_raw(view: &View, action: crate::deck::Action, home: tauri::Url) -> Result<(), ()> {
     use crate::deck::Action;
     if action == Action::Home {
-        let home = site.home();
-        #[cfg(feature = "smoke")]
-        let home = crate::smoke::local_url(site).unwrap_or(home);
         return view.navigate(home).map_err(|_| ());
     }
     let (tx, rx) = mpsc::channel();
@@ -272,11 +276,12 @@ pub fn attach(
                     )),
                     &mut token,
                 )?;
-                // Wry 0.57.3 sets the environment language to the Windows UI locale.
-                // Keep the request preference scoped to this controller, including reloads.
+                // Only document navigations need the language override. Filtering ALL
+                // resources made every JS/CSS/image/XHR synchronously round-trip to the
+                // Rust UI thread, queueing request handlers during tab switches.
                 core.AddWebResourceRequestedFilter(
                     windows_core::w!("*"),
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
                 )?;
                 core.add_WebResourceRequested(
                     &webview2_com::WebResourceRequestedEventHandler::create(Box::new(
@@ -385,6 +390,7 @@ pub fn attach_webmail(
     tx: Sender<Event>,
     header: LanguageHeader,
     allowed_origin: tauri::Url,
+    gmail_mode: bool,
 ) -> Result<(), ()> {
     let (done, result) = mpsc::channel();
     view.with_webview(move |native| {
@@ -431,7 +437,7 @@ pub fn attach_webmail(
                 )?;
                 core.add_NewWindowRequested(
                     &webview2_com::NewWindowRequestedEventHandler::create(Box::new(
-                        move |_, args| {
+                        move |sender, args| {
                             if let Some(a) = args {
                                 a.SetHandled(true)?;
                                 let mut user = Default::default();
@@ -442,7 +448,14 @@ pub fn attach_webmail(
                                     let raw = webview2_com::take_pwstr(uri);
                                     if !raw.chars().any(char::is_control) {
                                         if let Ok(url) = tauri::Url::parse(&raw) {
-                                            if url.scheme() == "https"
+                                            if gmail_mode && crate::manager::allows_gmail_url(&url)
+                                            {
+                                                if let Some(core_view) = sender {
+                                                    let _ = core_view.Navigate(
+                                                        &windows_core::HSTRING::from(url.as_str()),
+                                                    );
+                                                }
+                                            } else if url.scheme() == "https"
                                                 && url.origin() != nav_origin
                                                 && url.username().is_empty()
                                                 && url.password().is_none()

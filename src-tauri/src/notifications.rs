@@ -238,7 +238,7 @@ impl Hub {
             .to_owned()
             .try_into()
             .expect("validated workspace index");
-        let mut hub = Self {
+        Self {
             ws,
             root: root.into(),
             tx,
@@ -250,11 +250,22 @@ impl Hub {
             workers: HashMap::new(),
             delivery: Delivery::Ready,
             due: None,
-        };
-        if root.join("mail/index.sqlite3").exists() && hub.open().is_err() {
-            hub.delivery = Delivery::Unavailable;
         }
-        hub
+    }
+    pub fn is_open(&self) -> bool {
+        self.index.is_some()
+    }
+    pub fn ensure_open(&mut self) -> Result<(), ()> {
+        if self.index.is_some() {
+            return Ok(());
+        }
+        match self.open() {
+            Ok(()) => Ok(()),
+            Err(()) => {
+                self.delivery = Delivery::Unavailable;
+                Err(())
+            }
+        }
     }
     fn open(&mut self) -> Result<(), ()> {
         if self.index.is_some() {
@@ -315,7 +326,7 @@ impl Hub {
         }
     }
     pub fn action(&mut self, action: Action) -> Result<Status, &'static str> {
-        self.open().map_err(|_| "notification_storage")?;
+        self.ensure_open().map_err(|_| "notification_storage")?;
         let mut preview = None;
         let mut include_events = false;
         match action {

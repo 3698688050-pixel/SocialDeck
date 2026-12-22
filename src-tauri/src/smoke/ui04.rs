@@ -6,7 +6,7 @@ use crate::workspace::Action as WorkspaceAction;
 use std::{fs, time::Duration};
 use tauri::PhysicalSize;
 
-fn set_split_select(rail: &crate::View, value: &str) {
+pub(super) fn set_split_select(rail: &crate::View, value: &str) {
     let code = format!(
         "(() => {{ const el = document.querySelector('[data-deck=\"split\"]'); if (!el || el.disabled) return false; const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set; setter.call(el, {}); el.dispatchEvent(new Event('change', {{ bubbles: true }})); return true; }})()",
         string(value)
@@ -165,6 +165,7 @@ fn first_launch(host: &Host, c: &Control, rail: &crate::View) {
         !r.collapsed && r.width == (1440.0 * scale).round() as u32
     });
     assert_eq!(restored.deck.ratio, 55);
+    assert_eq!(restored.active, Some(Site::X), "resize stole pane focus");
     println!(
         "PASS narrow collapse, peer switch, wide expansion, and restore preserve split layout"
     );
@@ -184,6 +185,11 @@ fn first_launch(host: &Host, c: &Control, rail: &crate::View) {
     assert_eq!(after_settings.ids[Site::X as usize], Some(x_id));
     assert_eq!(after_settings.ids[Site::Telegram as usize], Some(tg_id));
     assert_eq!(after_settings.deck.ratio, 55);
+    assert_eq!(
+        after_settings.active,
+        Some(Site::X),
+        "settings return stole pane focus"
+    );
     println!("PASS settings hides both panes and restores split layout on close");
 
     // 8. Navigation (back, forward, reload, home) & shell keyboard shortcuts.

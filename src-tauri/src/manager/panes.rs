@@ -1,5 +1,6 @@
 use super::*;
 use crate::deck::Action as Command;
+use crate::transition::{self, Mode};
 
 struct Move {
     view: View,
@@ -24,9 +25,10 @@ fn next_resize_issue(
 // destinations before showing any. A failed transition retains the old layout.
 fn position(changes: &[Move], rollback: bool) -> Result<(), Phase> {
     let frame = |m: &Move| if rollback { m.before } else { m.after };
+    let verify = std::env::var_os("SOCIALDECK_VERIFY_VISIBLE").is_some();
     let mut failed = false;
     for m in changes.iter().filter(|m| frame(m).is_none()) {
-        if m.view.hide().is_err() || native::visible_now(&m.view) != Ok(false) {
+        if m.view.hide().is_err() || (verify && native::visible_now(&m.view) != Ok(false)) {
             failed = true;
         }
     }
@@ -42,7 +44,7 @@ fn position(changes: &[Move], rollback: bool) -> Result<(), Phase> {
             if (rollback || m.before.is_none()) && m.view.show().is_err() {
                 failed = true;
             }
-            if native::visible_now(&m.view) != Ok(true) {
+            if verify && native::visible_now(&m.view) != Ok(true) {
                 failed = true;
             }
         }
@@ -141,6 +143,19 @@ impl Manager {
         let host = self.host.clone();
         let shell = self.shell.clone();
         let control = self.control.clone();
+        let target = match panel {
+            Panel::Rail => frames[deck.focused() as usize],
+            Panel::Mail => embedded_after,
+            Panel::Settings => None,
+        };
+        // A focus change between two already visible panes must not wash out either.
+        let entering = self.active.is_some()
+            && focus
+            && changes
+                .iter()
+                .any(|m| m.before.is_none() && m.after.is_some() && m.after == target);
+        let rescale = !focus && self.panel == panel && self.deck == deck;
+        let mode = Mode::current();
         let focus_view = match panel {
             Panel::Settings => Some(shell.clone()),
             Panel::Mail => self
@@ -156,13 +171,15 @@ impl Manager {
             .run_on_main_thread(move || {
                 let stale = || choice.is_some_and(|s| control.superseded(s));
                 if stale() {
-                    let _ = tx.send(Ok(false));
+                    let _ = tx.send(Ok(None));
                     return;
                 }
+                let effective = mode.apply(&host, target, entering, rescale);
                 let result = position(&changes, false);
                 if result.is_err() || stale() {
+                    transition::cancel();
                     let _ = position(&changes, true);
-                    let _ = tx.send(result.map(|_| false));
+                    let _ = tx.send(result.map(|_| None));
                     return;
                 }
                 if focus && layout.is_some() && host.is_focused().unwrap_or(false) {
@@ -170,7 +187,7 @@ impl Manager {
                         let _ = view.set_focus();
                     }
                 }
-                let _ = tx.send(Ok(true));
+                let _ = tx.send(Ok(Some(effective)));
             })
             .map_err(|_| Phase::Display)?;
         let outcome = rx.recv().map_err(|_| Phase::Display)?;
@@ -181,10 +198,11 @@ impl Manager {
                 return Err(err);
             }
         };
-        if !committed {
+        let Some(effective) = committed else {
             self.sync_visibility_timers(Instant::now());
             return Ok(false);
-        }
+        };
+        self.glass = effective;
         for (tab, frame) in self.tabs.iter_mut().zip(frames) {
             if let Some(t) = tab {
                 t.bounds = frame;
@@ -236,6 +254,7 @@ impl Manager {
         Ok(())
     }
     fn remember(&mut self, next: Deck) {
+        self.recovery_generation = self.recovery_generation.wrapping_add(1);
         let site = next.focused();
         let now = Instant::now();
         // Time spent behind settings or in a collapsed split pane is protected.
@@ -254,7 +273,7 @@ impl Manager {
         self.deck = next;
         self.active = Some(site);
     }
-    fn ensure(&mut self, site: Site) -> Result<(), Phase> {
+    pub(super) fn ensure(&mut self, site: Site) -> Result<(), Phase> {
         if self.tab(site).is_none() {
             let tab = self.create(site, &self.index.current().clone())?;
             self.tabs[site as usize] = Some(tab);
@@ -278,6 +297,8 @@ impl Manager {
         }
         if self.tab(site).is_none() {
             self.issue = Some((site, Phase::Creating));
+            // Cold controller creation can block the UI pump past the previous fade.
+            let _ = self.host.run_on_main_thread(transition::cancel);
             self.publish();
             self.ensure(site)?;
             self.issue = None;
@@ -285,20 +306,24 @@ impl Manager {
         if self.control.superseded(site) {
             return Ok(());
         }
-        // Restore the peer on startup. Its failure must not discard the usable side.
-        if next.split {
-            for peer in next.sites().filter(|s| *s != site) {
-                if let Err(reason) = self.ensure(peer) {
-                    self.issue = Some((peer, reason));
-                }
-            }
-        }
         if self.place(next, Panel::Rail, true, Some(site))? {
             self.remember(next);
+            if self.deck.split {
+                let generation = self.recovery_generation;
+                let workspace = self.index.active.clone();
+                for peer in self.deck.sites().filter(|s| *s != site) {
+                    if self.tab(peer).is_none() {
+                        self.control
+                            .send(Event::RestorePeer(workspace.clone(), peer, generation))
+                            .map_err(|_| Phase::Display)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
     pub(super) fn deck_action(&mut self, action: Command) -> Result<(), &'static str> {
+        self.recovery_generation = self.recovery_generation.wrapping_add(1);
         let mut next = self.deck;
         match action {
             Command::Back | Command::Forward | Command::Reload | Command::Home => {
@@ -337,6 +362,18 @@ impl Manager {
         Ok(())
     }
     pub(super) fn browser_action(&mut self, site: Site, signal: Signal) {
+        // Showing a sibling controller can emit GotFocus while the host is hidden
+        // or in the background. Only a foreground window can change keyboard focus.
+        if signal == Signal::Focus
+            && !self.host.hwnd().is_ok_and(|hwnd| {
+                // SAFETY: compare handles only. No foreign window is accessed.
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == hwnd.0
+                }
+            })
+        {
+            return;
+        }
         if matches!(
             signal,
             Signal::Focus | Signal::Shortcut(_) | Signal::Command(_)
@@ -362,6 +399,7 @@ impl Manager {
     }
 
     pub(super) fn switch_to(&mut self, next: Index) -> Result<(), &'static str> {
+        self.recovery_generation = self.recovery_generation.wrapping_add(1);
         let panel = self.panel;
         let old = self.deck;
         let target = Deck::restore(next.current());

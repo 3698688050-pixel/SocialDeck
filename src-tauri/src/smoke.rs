@@ -1,4 +1,4 @@
-//! Instrumented builds run with a hidden host and an isolated test profile.
+//! Instrumented builds use an isolated test profile. Only the local glass probe is visible.
 //! Only the local React controls are driven. No script runs in a remote document.
 use crate::settings::{Preferences, Theme};
 use crate::{
@@ -14,6 +14,7 @@ use std::{
 };
 use tauri::{Manager as _, PhysicalSize};
 
+mod glass;
 mod isolation;
 mod perf;
 mod ui03;
@@ -21,6 +22,12 @@ mod ui04;
 mod ui05;
 mod ui06;
 pub use perf::mark_startup;
+
+pub fn glass_probe() -> bool {
+    let visible_perf = std::env::var_os("SOCIALDECK_PERF").is_some()
+        && std::env::var("SOCIALDECK_GLASS_PROBE").as_deref() == Ok("1");
+    (visible_perf || std::env::args().any(|s| s == "glass")) && local_url(Site::X).is_some()
+}
 
 pub fn local_url(site: Site) -> Option<tauri::Url> {
     let port = std::env::var("SOCIALDECK_LOCAL_PORT")
@@ -270,8 +277,18 @@ fn exercise(host: &Host, c: &Control) {
     println!("PASS burst selection, single-site recreation and immediate close");
 }
 pub fn start(host: Host, control: Control) {
+    if glass_probe() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+        // SAFETY: setup owns the test host. Never activate it over the user's app.
+        unsafe {
+            ShowWindow(host.hwnd().unwrap().0, SW_SHOWNOACTIVATE);
+        }
+    }
     thread::spawn(move || {
         let success = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if glass_probe() && std::env::args().any(|s| s == "glass") {
+                return glass::exercise(&host, &control);
+            }
             if std::env::args().any(|arg| arg == "ui03" || arg == "ui03-restart") {
                 ui03::exercise(&host, &control);
             } else if std::env::args().any(|arg| arg == "ui04" || arg == "ui04-restart") {

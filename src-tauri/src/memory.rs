@@ -18,6 +18,16 @@ pub const BROWSER_ARGS: &str = concat!(
     "--disable-features=msWebOOUI,msPdfOOUI,BackForwardCache,Prerender2,SpareRendererForSitePerProcess ",
     "--js-flags=--optimize-for-size"
 );
+const BROWSER_ARGS_DEFAULT_JS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,BackForwardCache,Prerender2,SpareRendererForSitePerProcess";
+
+pub fn browser_args() -> &'static str {
+    if std::env::var("SOCIALDECK_JS_OPTIMIZE_SIZE").as_deref() == Ok("0") {
+        BROWSER_ARGS_DEFAULT_JS
+    } else {
+        BROWSER_ARGS
+    }
+}
 
 pub fn target(view: &View, low: bool) -> bool {
     let requested = if low {
@@ -51,6 +61,63 @@ pub fn target(view: &View, low: bool) -> bool {
         return false;
     }
     rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+}
+
+/// Freeze a hidden renderer after the LOW-memory target has settled. DOM and
+/// scroll state are retained. Skipped unless explicitly enabled so existing
+/// background-site behavior remains unchanged by default.
+pub fn suspend_hidden(view: &View) -> bool {
+    if std::env::var_os("SOCIALDECK_SUSPEND_HIDDEN").is_none() {
+        return false;
+    }
+    let (tx, rx) = mpsc::channel();
+    if view
+        .with_webview(move |native| {
+            let send = tx.clone();
+            let ok = (|| -> windows_core::Result<()> {
+                unsafe {
+                    let controller = native.controller();
+                    let mut visible = Default::default();
+                    controller.IsVisible(&mut visible)?;
+                    if visible.as_bool() {
+                        return Ok(());
+                    }
+                    let core = controller.CoreWebView2()?.cast::<ICoreWebView2_3>()?;
+                    core.TrySuspend(&webview2_com::TrySuspendCompletedHandler::create(Box::new(
+                        move |hr, success| {
+                            let _ = send.send(hr.is_ok() && success);
+                            Ok(())
+                        },
+                    )))?;
+                }
+                Ok(())
+            })();
+            if ok.is_err() {
+                let _ = tx.send(false);
+            }
+        })
+        .is_err()
+    {
+        return false;
+    }
+    rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+}
+
+pub fn resume(view: &View) -> bool {
+    if std::env::var_os("SOCIALDECK_SUSPEND_HIDDEN").is_none() {
+        return false;
+    }
+    view.with_webview(|native| {
+        if let Ok(core) = unsafe {
+            native
+                .controller()
+                .CoreWebView2()
+                .and_then(|c| c.cast::<ICoreWebView2_3>())
+        } {
+            let _ = unsafe { core.Resume() };
+        }
+    })
+    .is_ok()
 }
 
 // Give Windows cold pages once per hidden interval, without suspending scripts.

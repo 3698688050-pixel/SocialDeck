@@ -2,7 +2,18 @@
 
 SocialDeck 是面向 Windows x64 的桌面原型：在一个窗口里切换 WhatsApp、X、Instagram 和 Telegram，网页继续使用各平台官方页面和官方登录流程。
 
-> **当前状态：v1.53-ui（Linear 风格 UI 升级版，已构建最新版便携 `SocialDeck.exe`）。** 在 1.52 累积测试版（左侧栏邮箱入口、内嵌隔离网页邮箱、邮箱工作区、多服务商预设识别、OAuth 2.0、本地桥接与通知中心）基础上，v1.53-ui 完成了阶段 0–7 的 Linear 风格高密度工作台 UI 升级、亮/深双主题 token 统一、交互与键盘焦点修复，以及阶段 7 最终自动化验收。包版本保持 `0.1.0`。详见 [Linear UI 升级计划与验收](docs/UI-UPGRADE-LINEAR-PLAN.md)、[1.52 验收记录](docs/ACCEPTANCE-v1.52.md)、[1.52 审查报告](docs/REVIEW-v1.52.md)、[1.52 支持矩阵](docs/SUPPORT-MATRIX-v1.52.md) 与 [升级回退说明](docs/UPGRADE-ROLLBACK.md)。
+> **当前状态：v1.6 预览版（基于 v1.53 / 9a13be8）。** 新增启动链路优化（首站延后到 `bridge.connect`、分屏副站异步恢复、通知邮件索引延后初始化、前端按需懒加载）、液态玻璃过渡原型（原生透明覆盖层）、Gmail 主入口实验模式（`SOCIALDECK_MAIL_ENTRY_MODE=gmail-primary`）、以及极限性能实验开关。**预览版尚有待人工验收项与已知性能毛刺，不能视为正式发布版。** 详见 [v1.6 发布说明](docs/RELEASE-v1.6.md) 与 [极限性能进展](docs/EXTREME-PERF-PROGRESS-v1.6.md)。上一稳定基线为 v1.53-ui，详见 [Linear UI 升级计划与验收](docs/UI-UPGRADE-LINEAR-PLAN.md)。
+
+### v1.6 可选开关与回退
+
+| 开关 | 值 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `SOCIALDECK_GLASS_TRANSITION` | `liquid-glass` / `native-overlay` / `shell-backdrop` / `off` | 系统透明效果与动画开启时 `native-overlay`，否则 `off` | 液态玻璃/原生覆盖层/仅 shell 底衬/关闭；任何一项异常可单独回退 |
+| `SOCIALDECK_MAIL_ENTRY_MODE` | `gmail-primary` / `workspace` | `workspace` | `gmail-primary` 时左侧第 5 入口为 Gmail 内置网页登录（受控 Google 登录域白名单） |
+| `SOCIALDECK_ENV_MODE` | `isolated`（当前唯一稳定模式） | `isolated` | shared WebView2 Environment 未实现，见极限性能进展文档 |
+| `SOCIALDECK_SUSPEND_HIDDEN` | `1` | 关闭 | 启用 `ICoreWebView2_3::TrySuspend` 隐藏页挂起（实测暂无可见内存收益） |
+| `SOCIALDECK_JS_OPTIMIZE_SIZE` | `0` | 开启 | 设为 `0` 去掉 `--js-flags=--optimize-for-size`（A/B 开关） |
+| `SOCIALDECK_TRAY` | `1` | 关闭 | 关闭窗口时隐藏到后台，再次启动唤醒（无托盘图标） |
 
 ## 内存占用过高时
 

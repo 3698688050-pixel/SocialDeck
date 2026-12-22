@@ -29,6 +29,8 @@ export type DeckAction =
   | {kind: 'ratio'; value: number};
 
 export interface Snapshot {
+  glass_transition?: 'off' | 'shell-backdrop' | 'native-overlay' | 'liquid-glass';
+  mail_entry_mode?: 'workspace' | 'gmail-primary';
   deck: DeckState;
   workspace: WorkspaceId;
   active: SiteId | null;

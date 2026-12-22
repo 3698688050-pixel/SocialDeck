@@ -4,6 +4,18 @@ interface IconProps {
   size?: number;
 }
 
+export function GmailIcon({ size = 22 }: IconProps) {
+  return (
+    <svg className="brand-icon gmail-icon" viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
+      <path fill="#4285F4" d="M2 6.5V18a2 2 0 0 0 2 2h2V10.7L2 7.5Z" />
+      <path fill="#34A853" d="M18 20h2a2 2 0 0 0 2-2V6.5l-4 3.2Z" />
+      <path fill="#FBBC04" d="M18 5.7V10.7L22 7.5V6a2 2 0 0 0-3.2-1.6Z" />
+      <path fill="#EA4335" d="M6 10.7V5.7l6 4.5 6-4.5v5L12 15.2Z" />
+      <path fill="#C5221F" d="M2 6a2 2 0 0 1 3.2-1.6L6 5.7v5L2 7.5Z" />
+    </svg>
+  );
+}
+
 export function BrandIcon({ size = 24 }: IconProps) {
   return (
     <svg

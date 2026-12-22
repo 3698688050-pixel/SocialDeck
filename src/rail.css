@@ -323,11 +323,89 @@ a:focus-visible {
 }
 
 .platforms {
+  --site-height: 60px;
+  --site-gap: var(--space-1);
+  --site-pad: var(--space-3);
+  position: relative;
+  isolation: isolate;
   display: grid;
   flex: none;
-  gap: var(--space-1);
+  gap: var(--site-gap);
   margin: 0;
-  padding: var(--space-3) 0;
+  padding: var(--site-pad) 0;
+}
+
+.rail-capsule {
+  position: absolute;
+  pointer-events: none;
+  inset: var(--site-pad) 0 auto;
+  height: var(--site-height);
+  border-radius: var(--radius-12);
+  border: var(--border-hairline) solid var(--color-border-secondary);
+  background: var(--selected);
+  transform: translateY(calc(var(--selection-index) * (100% + var(--site-gap))));
+}
+
+.rail-capsule::before {
+  content: '';
+  position: absolute;
+  inset: 50% auto auto 0;
+  width: 3px;
+  height: 24px;
+  border-radius: var(--radius-rounded);
+  background: var(--color-indigo);
+  transform: translateY(-50%);
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .app-frame:not([data-glass='off']) .rail-capsule {
+    transition:
+      transform var(--speed-highlightFadeOut) var(--ease-out-quart),
+      background-color var(--speed-quickTransition) var(--ease-out-quart),
+      box-shadow var(--speed-quickTransition) var(--ease-out-quart);
+    background: linear-gradient(155deg, var(--color-border-strong), transparent 65%), var(--selected);
+    box-shadow: inset 0 1px var(--color-border-translucent);
+  }
+
+  .app-frame[data-glass='liquid-glass'] .rail-capsule {
+    transition:
+      transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    border-color: rgba(255, 255, 255, 0.16);
+    background:
+      radial-gradient(120% 90% at 20% 0%, rgba(162, 188, 255, 0.22), transparent 58%),
+      linear-gradient(155deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(24, 28, 40, 0.22) 100%),
+      var(--selected);
+    backdrop-filter: blur(20px) saturate(175%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.2),
+      0 6px 18px rgba(0, 0, 0, 0.28);
+  }
+
+  :root[data-theme='light'] .app-frame[data-glass='liquid-glass'] .rail-capsule,
+  :root[data-resolved-theme='light'] .app-frame[data-glass='liquid-glass'] .rail-capsule {
+    border-color: rgba(21, 46, 60, 0.12);
+    background:
+      radial-gradient(120% 90% at 20% 0%, rgba(255, 255, 255, 0.9), transparent 60%),
+      linear-gradient(155deg, rgba(255, 255, 255, 0.82) 0%, rgba(224, 240, 244, 0.55) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      inset 0 -1px 0 rgba(21, 46, 60, 0.08),
+      0 6px 18px rgba(21, 46, 60, 0.1);
+  }
+
+  .app-frame[data-glass='liquid-glass'] .rail-capsule::before {
+    box-shadow: 0 0 12px var(--color-indigo);
+  }
+}
+
+.mail-loading {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--color-text-secondary);
+  background: var(--color-bg-level-0);
 }
 
 .site-button {
@@ -339,7 +417,7 @@ a:focus-visible {
   justify-content: center;
   gap: var(--space-1);
   width: 100%;
-  height: 60px;
+  height: var(--site-height);
   border: var(--border-hairline) solid transparent;
   border-radius: var(--radius-8);
   color: var(--color-text-tertiary);
@@ -372,22 +450,12 @@ a:focus-visible {
 }
 
 .site-button[aria-pressed='true'] {
-  border-color: var(--color-border-primary);
-  background: var(--selected);
   color: var(--color-text-primary);
   font-weight: var(--font-weight-semibold);
 }
 
-.site-button[aria-pressed='true']::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 0;
-  width: 3px;
-  height: 24px;
-  border-radius: var(--radius-4);
-  background: var(--color-indigo);
-  transform: translateY(-50%);
+@media (forced-colors: active) {
+  .site-button[aria-pressed='true'] { border-color: Highlight; }
 }
 
 .site-button:disabled {
@@ -1201,10 +1269,6 @@ a:focus-visible {
 @media (max-height: 699px) {
   .brand {
     padding: 16px 0;
-  }
-
-  .site-button {
-    height: 74px;
   }
 }
 
@@ -2218,12 +2282,12 @@ a:focus-visible {
   }
 
   .platforms {
-    gap: 5px;
-    padding: 10px 0;
+    --site-height: 68px;
+    --site-gap: 5px;
+    --site-pad: 10px;
   }
 
   .site-button {
-    height: 68px;
     gap: 5px;
   }
 

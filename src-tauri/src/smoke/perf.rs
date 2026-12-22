@@ -148,7 +148,6 @@ pub(super) fn exercise(host: &Host, c: &Control) {
     let measure = |i: usize| {
         let start = Instant::now();
         rail.eval(format!("window.measureOne({i})")).unwrap();
-        thread::sleep(Duration::from_millis(35));
         let elapsed = loop {
             let raw = query(&rail, "window.result");
             if let Ok(value) = raw.parse::<f64>() {
@@ -160,12 +159,33 @@ pub(super) fn exercise(host: &Host, c: &Control) {
             );
             thread::sleep(Duration::from_millis(5));
         };
-        let state = wait(c, 4, |r| r.active == Some(Site::ALL[i % 4]));
+        let state = {
+            let deadline = Instant::now();
+            loop {
+                let (tx, rx) = mpsc::channel();
+                c.send(crate::Event::Inspect(tx)).unwrap();
+                let report = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                if report.active == Some(Site::ALL[i % 4]) {
+                    break report;
+                }
+                assert!(
+                    deadline.elapsed() < Duration::from_secs(4),
+                    "selection state timeout"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
         assert_eq!(state.ids, loaded.ids);
         assert!(!state.low_memory[i % 4]);
-        elapsed
+        (elapsed, start.elapsed().as_secs_f64() * 1000.0)
     };
-    let mut values: Vec<f64> = (0..200).map(measure).collect();
+    let mut values: Vec<f64> = Vec::with_capacity(200);
+    let mut present: Vec<f64> = Vec::with_capacity(200);
+    for i in 0..200 {
+        let (input, shown) = measure(i);
+        values.push(input);
+        present.push(shown);
+    }
     values.sort_by(f64::total_cmp);
     println!(
         "PERF n={} median_ms={:.2} p95_ms={:.2} max_ms={:.2} over_200={}",
@@ -174,6 +194,15 @@ pub(super) fn exercise(host: &Host, c: &Control) {
         values[189],
         values[199],
         values.iter().filter(|v| **v > 200.).count()
+    );
+    std::io::stdout().flush().unwrap();
+    present.sort_by(f64::total_cmp);
+    println!(
+        "PERF switch_present n={} median_ms={:.2} p95_ms={:.2} max_ms={:.2}",
+        present.len(),
+        (present[99] + present[100]) / 2.,
+        present[189],
+        present[199],
     );
     std::io::stdout().flush().unwrap();
     if let Err(err) = validate_latencies(&values, 200, "switch") {
@@ -194,7 +223,7 @@ pub(super) fn exercise(host: &Host, c: &Control) {
         panic!("{err}");
     }
     assert!(!final_state.low_memory[Site::Telegram as usize]);
-    let recovery: Vec<f64> = (0..4).map(measure).collect();
+    let recovery: Vec<f64> = (0..4).map(|i| measure(i).0).collect();
     println!("PERF resume_ms={recovery:.2?}");
     std::io::stdout().flush().unwrap();
     if let Err(err) = validate_latencies(&recovery, 4, "resume") {

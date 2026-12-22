@@ -87,6 +87,8 @@ pub enum Panel {
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
+    pub glass_transition: crate::transition::Mode,
+    pub mail_entry_mode: &'static str,
     pub deck: crate::deck::State,
     pub workspace: crate::workspace::WorkspaceId,
     pub active: Option<Site>,

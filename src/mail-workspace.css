@@ -9,6 +9,21 @@
   overflow: hidden;
 }
 
+/* The local inbox is rendered in shell. Embedded pages get their own native fade. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .app-frame:not([data-glass='off']) .mail-workspace::after {
+    content: '';
+    position: absolute;
+    inset: 52px 0 0;
+    pointer-events: none;
+    background: linear-gradient(155deg, var(--color-bg-level-3), var(--color-bg-level-0));
+    box-shadow: inset 0 1px var(--color-border-strong);
+    opacity: 0;
+    animation: mail-reveal var(--speed-highlightFadeOut) var(--ease-out-quart);
+  }
+  @keyframes mail-reveal { from { opacity: 0.21; } }
+}
+
 .mail-ws-topbar {
   display: flex;
   align-items: center;
