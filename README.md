@@ -9,7 +9,7 @@ SocialDeck 是面向 Windows x64 的桌面原型：在一个窗口里切换 What
 | 开关 | 值 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `SOCIALDECK_GLASS_TRANSITION` | `liquid-glass` / `native-overlay` / `shell-backdrop` / `off` | 系统透明效果与动画开启时 `native-overlay`，否则 `off` | 液态玻璃/原生覆盖层/仅 shell 底衬/关闭；任何一项异常可单独回退 |
-| `SOCIALDECK_MAIL_ENTRY_MODE` | `gmail-primary` / `workspace` | `workspace` | `gmail-primary` 时左侧第 5 入口为 Gmail 内置网页登录（受控 Google 登录域白名单） |
+| `SOCIALDECK_MAIL_ENTRY_MODE` | `gmail-primary` / `workspace` | 正式版 `gmail-primary`；smoke 测试 `workspace` | 左侧第 5 入口为 Gmail 内置网页登录（受控 Google 登录域白名单）；可设 `workspace` 回退旧多账号邮箱 |
 | `SOCIALDECK_ENV_MODE` | `isolated`（当前唯一稳定模式） | `isolated` | shared WebView2 Environment 未实现，见极限性能进展文档 |
 | `SOCIALDECK_SUSPEND_HIDDEN` | `1` | 关闭 | 启用 `ICoreWebView2_3::TrySuspend` 隐藏页挂起（实测暂无可见内存收益） |
 | `SOCIALDECK_JS_OPTIMIZE_SIZE` | `0` | 开启 | 设为 `0` 去掉 `--js-flags=--optimize-for-size`（A/B 开关） |

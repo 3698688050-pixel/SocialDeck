@@ -230,8 +230,10 @@ fn perf_mark(_: &str) {}
 
 fn mail_entry_mode() -> &'static str {
     match std::env::var("SOCIALDECK_MAIL_ENTRY_MODE").as_deref() {
+        Ok("workspace") => "workspace",
         Ok("gmail-primary") => "gmail-primary",
-        _ => "workspace",
+        _ if cfg!(feature = "smoke") => "workspace",
+        _ => "gmail-primary",
     }
 }
 

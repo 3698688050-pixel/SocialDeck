@@ -22,8 +22,8 @@
 - 遵守 `prefers-reduced-motion` 与 Windows 透明效果/客户端动画设置。
 
 ### Gmail 主入口（实验）
-- 设置 `SOCIALDECK_MAIL_ENTRY_MODE=gmail-primary` 后，第 5 入口显示 Gmail 图标/文案，`Ctrl+5` 直接在内置 WebView2 打开 Gmail 网页登录，保留后退/前进/刷新/首页与「返回平台」「其他邮箱」。
-- 受控 Google 登录域白名单；非 Google 外链仍走外部浏览器。默认 `workspace` 模式保持旧多账号邮箱工作台，旧邮箱数据不动。
+- 正式版默认 `mail_entry_mode=gmail-primary`：第 5 入口显示 Gmail 图标/文案，`Ctrl+5` 直接在内置 WebView2 打开 Gmail 网页登录，保留后退/前进/刷新/首页与「返回平台」「其他邮箱」。
+- 受控 Google 登录域白名单；非 Google 外链仍走外部浏览器。设置 `SOCIALDECK_MAIL_ENTRY_MODE=workspace` 可回退旧多账号邮箱工作台，旧邮箱数据不动（smoke 测试默认仍为 workspace）。
 
 ### 极限性能实验
 - `native.rs` 的 `WebResourceRequested` 过滤收窄至文档导航。
