@@ -2,7 +2,7 @@
 
 SocialDeck 是面向 Windows x64 的桌面原型：在一个窗口里切换 WhatsApp、X、Instagram 和 Telegram，网页继续使用各平台官方页面和官方登录流程。
 
-> **[下载 SocialDeck v1.61](https://github.com/3698688050-pixel/SocialDeck/releases/tag/v1.61)** · 2026-12-22。本版优化 Gmail 和切站时的内存管理，改进邮件索引和账户加载逻辑，新增节省内存及后台驻留启动脚本。详见 [v1.61 发布说明](docs/RELEASE-v1.61.md)。
+> **[下载 SocialDeck v1.7](https://github.com/3698688050-pixel/SocialDeck/releases/tag/v1.7)** · 2026-12-23。本版新增零依赖轻量微动效（弹窗入场、成功对勾显现、侧栏按压、通知确认区淡入）、输入法组合输入 Esc 保护、分屏窄栏容器查询与间距规范统一。详见 [v1.7 发布说明](docs/RELEASE-v1.7.md)。
 
 ### v1.61 可选开关与回退
 
@@ -23,7 +23,7 @@ SocialDeck 是面向 Windows x64 的桌面原型：在一个窗口里切换 What
 
 ## Windows x64 便携版
 
-下载 `SocialDeck-v1.61-win-x64.zip`，退出旧程序并解压，运行 `SocialDeck.exe`。需要 Windows 10/11 和 Edge WebView2 Runtime。程序未签名。
+下载 `SocialDeck-v1.7-win-x64.zip`，退出旧程序并解压，运行 `SocialDeck.exe`。需要 Windows 10/11 和 Edge WebView2 Runtime。程序未签名。
 
 - `SocialDeck-Compact.cmd` 经确认后允许关闭闲置 10 秒的布局外社交页，可能中断上传和消息接收。
 - `SocialDeck-Fast.cmd` 启用后台驻留和液态玻璃，关闭 JavaScript 体积优化。再次启动可唤醒窗口。
@@ -72,6 +72,9 @@ pnpm run bundle:nsis           # 构建 NSIS 安装包（@tauri-apps/cli 2.12.6�
 
 更多说明：
 
+- [v1.7 发布说明](docs/RELEASE-v1.7.md)
+- [轻量动效计划与验证记录](docs/SocialDeck-Motion-Plan.md)
+- [UI 布局优化计划（Fluent 2 规范与验收）](docs/SocialDeck-UI-Layout-Plan.md)
 - [Linear UI 升级计划与阶段 7 验收（v1.53-ui）](docs/UI-UPGRADE-LINEAR-PLAN.md)
 - [1.52 验收记录](docs/ACCEPTANCE-v1.52.md)
 - [1.52 独立审查与修复](docs/REVIEW-v1.52.md)

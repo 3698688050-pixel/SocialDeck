@@ -291,7 +291,7 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
   useLayoutEffect(() => {
     if (!dialog) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) {
+      if (event.key === 'Escape' && !event.isComposing && !busy) {
         event.preventDefault();
         closeDialog();
       }
@@ -463,7 +463,7 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
                 disabled={loading || loadError || busy || closing}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
-                  event.key === 'Escape' && query && !dialog && (event.preventDefault(), setQuery(''));
+                  event.key === 'Escape' && !event.nativeEvent.isComposing && query && !dialog && (event.preventDefault(), setQuery(''));
                 }}
               />
               {query && (
@@ -652,7 +652,7 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
                   maxLength={256}
                   disabled={busy}
                   aria-invalid={fieldError === 'titleRequired' || fieldError === 'titleTooLong' || fieldError === 'titleControl' || Boolean(dialogError)}
-                  aria-describedby={fieldError ? 'snippet-title-error' : undefined}
+                  aria-describedby={fieldError === 'titleRequired' || fieldError === 'titleTooLong' || fieldError === 'titleControl' ? 'snippet-title-error' : undefined}
                   onChange={(event) => {
                     setTitle(event.target.value);
                     setFieldError(undefined);

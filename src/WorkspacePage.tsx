@@ -87,7 +87,7 @@ export function WorkspacePage({
   useLayoutEffect(() => {
     if (!dialog) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) {
+      if (event.key === 'Escape' && !event.isComposing && !busy) {
         event.preventDefault();
         cancelDialog();
       }

@@ -94,7 +94,7 @@
 }
 
 .snippets-search input::placeholder {
-  color: var(--color-text-quaternary);
+  color: var(--color-text-tertiary);
   opacity: 1;
 }
 
@@ -182,6 +182,19 @@
   border-color: color-mix(in srgb, var(--color-green) 42%, transparent);
   background: color-mix(in srgb, var(--color-green) 12%, var(--color-bg-level-1));
   color: var(--color-green);
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .app-frame:not([data-glass='off']) .snippets-feedback.tone-success svg {
+    transition: opacity var(--speed-quickTransition) var(--ease-out-quart);
+    opacity: 1;
+  }
+
+  @starting-style {
+    .app-frame:not([data-glass='off']) .snippets-feedback.tone-success svg {
+      opacity: 0.4;
+    }
+  }
 }
 
 .snippets-feedback.tone-error {
@@ -466,7 +479,7 @@
 
 .snippet-input::placeholder,
 .snippet-textarea::placeholder {
-  color: var(--color-text-quaternary);
+  color: var(--color-text-tertiary);
   opacity: 1;
 }
 

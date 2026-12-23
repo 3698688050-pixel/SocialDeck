@@ -6,6 +6,9 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.nc-overlay-main .nc-page {
+  padding: 0;
+}
 .nc-header {
   display: flex;
   justify-content: space-between;
@@ -28,6 +31,19 @@
   box-shadow: var(--shadow-low);
   display: grid;
   gap: var(--space-3);
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .app-frame:not([data-glass='off']) .nc-dialog {
+    transition: opacity var(--speed-quickTransition) var(--ease-out-quart);
+    opacity: 1;
+  }
+
+  @starting-style {
+    .app-frame:not([data-glass='off']) .nc-dialog {
+      opacity: 0.9;
+    }
+  }
 }
 .nc-dialog-actions {
   display: flex;

@@ -70,6 +70,11 @@ type PendingPrompt =
 
 const IDLE_NOTICE: Notice = { tone: 'idle' };
 const FALLBACK_LANGUAGES: Languages = { ui: 'zhHans', web: 'interface' };
+const GMAIL_BAR_COPY = {
+  zhHans: { back: '后退 · Gmail', forward: '前进 · Gmail', reload: '刷新 · Gmail', home: 'Gmail 首页', other: '其他邮箱', returnPlatform: '返回平台' },
+  zhHant: { back: '上一頁 · Gmail', forward: '下一頁 · Gmail', reload: '重新整理 · Gmail', home: 'Gmail 首頁', other: '其他信箱', returnPlatform: '返回平台' },
+  en: { back: 'Go back · Gmail', forward: 'Go forward · Gmail', reload: 'Reload · Gmail', home: 'Gmail home', other: 'Other mail', returnPlatform: 'Back to platforms' },
+} satisfies Record<ResolvedUi, Record<'back' | 'forward' | 'reload' | 'home' | 'other' | 'returnPlatform', string>>;
 
 const PHASE_KEYS = {
   creating: 'phase.creating',
@@ -835,19 +840,19 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
           <section className="browser-deck" data-layout="single" aria-label="Gmail" aria-busy={deckBusy}>
             <div className="deck-bar" data-side="left" data-focused="true">
               <div className="deck-nav">
-                <button type="button" data-deck="back" aria-label="后退 · Gmail" title="后退 · Gmail (Alt+←)"
+                <button type="button" data-deck="back" aria-label={GMAIL_BAR_COPY[ui].back} title={`${GMAIL_BAR_COPY[ui].back} (Alt+←)`}
                   disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'back' })}>
                   <ArrowLeftIcon />
                 </button>
-                <button type="button" data-deck="forward" aria-label="前进 · Gmail" title="前进 · Gmail (Alt+→)"
+                <button type="button" data-deck="forward" aria-label={GMAIL_BAR_COPY[ui].forward} title={`${GMAIL_BAR_COPY[ui].forward} (Alt+→)`}
                   disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'forward' })}>
                   <ArrowLeftIcon />
                 </button>
-                <button type="button" data-deck="reload" aria-label="刷新 · Gmail" title="刷新 · Gmail (Ctrl+R)"
+                <button type="button" data-deck="reload" aria-label={GMAIL_BAR_COPY[ui].reload} title={`${GMAIL_BAR_COPY[ui].reload} (Ctrl+R)`}
                   disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'reload' })}>
                   <RefreshIcon size={16} />
                 </button>
-                <button type="button" data-deck="home" aria-label="Gmail 首页" title="Gmail 首页 (Alt+Home)"
+                <button type="button" data-deck="home" aria-label={GMAIL_BAR_COPY[ui].home} title={`${GMAIL_BAR_COPY[ui].home} (Alt+Home)`}
                   disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'home' })}>
                   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                     strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -865,11 +870,11 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
                     void bridge.mailWorkspace(state.workspace, { kind: 'closeEmbeddedWebmail' }).catch(() => {});
                     setShowOtherMail(true);
                   }}>
-                  其他邮箱
+                  {GMAIL_BAR_COPY[ui].other}
                 </button>
                 <button type="button" className="deck-pill-btn primary" disabled={panelBusy || connectionError}
                   onClick={() => void toggleMail()}>
-                  返回平台
+                  {GMAIL_BAR_COPY[ui].returnPlatform}
                 </button>
               </div>
             </div>

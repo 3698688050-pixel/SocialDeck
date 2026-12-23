@@ -33,6 +33,7 @@
   gap: var(--space-2);
   padding: var(--space-1) var(--space-2) var(--space-2);
   background: var(--color-bg-level-1);
+  container-type: inline-size;
 }
 
 .deck-bar[data-side='right'] { grid-column: 3; }
@@ -286,5 +287,13 @@
   .deck-bar { padding-inline: var(--space-1); gap: var(--space-1); }
   .deck-nav, .deck-layout { padding: 0; border: 0; gap: 0; }
   .deck-bar .deck-title { padding-inline: var(--space-2); gap: var(--space-2); }
+  .deck-retry span { display: none; }
+}
+
+@container (max-width: 520px) {
+  .deck-bar { padding-inline: var(--space-1); gap: var(--space-1); }
+  .deck-nav, .deck-layout { padding: 0; border: 0; gap: 0; }
+  .deck-bar .deck-title { padding-inline: var(--space-2); gap: var(--space-1); }
+  .deck-bar .deck-identity bdi { display: none; }
   .deck-retry span { display: none; }
 }
