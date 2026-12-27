@@ -1,10 +1,29 @@
 # SocialDeck
 
-SocialDeck 是面向 Windows x64 的桌面原型：在一个窗口里切换 WhatsApp、X、Instagram 和 Telegram，网页继续使用各平台官方页面和官方登录流程。
+SocialDeck 是一款 Windows x64 桌面应用，可以在一个窗口里使用 WhatsApp、X、Instagram、Telegram 和 Gmail。支持双栏分屏、独立工作空间和后台站点内存管理，登录仍通过各平台的官方页面完成。
 
-> **[下载 SocialDeck v1.7](https://github.com/3698688050-pixel/SocialDeck/releases/tag/v1.7)** · 2026-12-23。本版新增零依赖轻量微动效（弹窗入场、成功对勾显现、侧栏按压、通知确认区淡入）、输入法组合输入 Esc 保护、分屏窄栏容器查询与间距规范统一。详见 [v1.7 发布说明](docs/RELEASE-v1.7.md)。
+**[下载 v1.7.1 便携包](https://github.com/3698688050-pixel/SocialDeck/releases/download/v1.7.1/SocialDeck-v1.7.1-win-x64.zip)** · [全部附件与 SHA-256](https://github.com/3698688050-pixel/SocialDeck/releases/tag/v1.7.1) · [更新说明](docs/RELEASE-v1.7.1.md)
 
-### v1.61 可选开关与回退
+## v1.7.1 更新 · 2026-12-27
+
+- 拖动窗口时，正在播放的玻璃动画跟随窗口移动，不再为每个移动事件额外绘制一帧。
+- 调整窗口大小时先释放旧位图。接近 4K 的连续缩放测试中，**动画位图**峰值从 63.27 MiB 降至 31.64 MiB；这不是整机或网页的常驻内存。
+- 设置页显示实际构建版本。希望保留后台消息但减少动画的用户，可以使用低特效启动器。
+
+## Windows x64 便携版
+
+需要 Windows 10/11 x64 和 Edge WebView2 Runtime。程序未签名。保存草稿、等待上传完成并完全退出旧版，然后将压缩包解压到新目录，运行 `SocialDeck.exe`。更新不需要移动用户数据。保留旧版即可[回退](docs/UPGRADE-ROLLBACK.md)。
+
+| 启动文件 | 适用场景 |
+| --- | --- |
+| `SocialDeck.exe` | 默认模式，保留液态玻璃动画。 |
+| `SocialDeck-LowEffects.cmd` | 关闭本次的玻璃过渡，不更改原有后台站点策略。 |
+| `SocialDeck-Compact.cmd` | 经确认后可关闭布局外闲置 10 秒的社交页。会停止该页收消息，可能中断上传或丢失草稿。 |
+| `SocialDeck-Fast.cmd` | 启用后台驻留和液态玻璃，关闭 JavaScript 体积优化。再次启动可唤醒窗口。 |
+
+切换启动方式前，请先完全退出当前实例。
+
+### 可选开关与回退
 
 | 开关 | 值 | 默认 | 说明 |
 | --- | --- | --- | --- |
@@ -21,14 +40,7 @@ SocialDeck 是面向 Windows x64 的桌面原型：在一个窗口里切换 What
 
 关闭网页会停止该页实时消息，可能中断上传或丢失草稿。请先保存编辑内容。详见 [使用与测试说明](docs/MEMORY.md)。
 
-## Windows x64 便携版
-
-下载 `SocialDeck-v1.7-win-x64.zip`，退出旧程序并解压，运行 `SocialDeck.exe`。需要 Windows 10/11 和 Edge WebView2 Runtime。程序未签名。
-
-- `SocialDeck-Compact.cmd` 经确认后允许关闭闲置 10 秒的布局外社交页，可能中断上传和消息接收。
-- `SocialDeck-Fast.cmd` 启用后台驻留和液态玻璃，关闭 JavaScript 体积优化。再次启动可唤醒窗口。
-
-## 已实现（1.52 累积）
+## 功能概览
 
 | 模块 | 当前行为 |
 | --- | --- |
@@ -59,7 +71,7 @@ SocialDeck 是面向 Windows x64 的桌面原型：在一个窗口里切换 What
 pnpm install --frozen-lockfile
 pnpm run build                 # TypeScript 检查 + Vite 生产构建
 pnpm run test:ui               # Vitest / Testing Library（11 文件 62 项）
-pnpm run test:rust             # Rust 单元测试（默认 89 项 / smoke 91 项）
+pnpm run test:rust             # Rust 单元测试（默认 93 项）
 python tests/mail_migration.py -v  # SQLite 001→004 迁移与回滚测试（5 项）
 pnpm run test:window           # 真实 WebView2，隔离临时根（6 项）
 pnpm run test:perf             # 单栏性能采样（需网络与 PowerShell 7）
@@ -72,6 +84,7 @@ pnpm run bundle:nsis           # 构建 NSIS 安装包（@tauri-apps/cli 2.12.6�
 
 更多说明：
 
+- [v1.7.1 玻璃动画优化与测试范围](docs/RELEASE-v1.7.1.md)
 - [v1.7 发布说明](docs/RELEASE-v1.7.md)
 - [轻量动效计划与验证记录](docs/SocialDeck-Motion-Plan.md)
 - [UI 布局优化计划（Fluent 2 规范与验收）](docs/SocialDeck-UI-Layout-Plan.md)
@@ -86,7 +99,7 @@ pnpm run bundle:nsis           # 构建 NSIS 安装包（@tauri-apps/cli 2.12.6�
 - [架构与安全边界](docs/ARCHITECTURE.md)
 - [开发进度](docs/DEVELOPMENT.md)（含早期阶段记录）
 - [独立代码审查（v0.1.0）](docs/REVIEW.md)
-- [v0.1.0 修复版发布说明](docs/RELEASE-NOTES.md)（历史记录）
+- [历次发布记录](docs/RELEASE-NOTES.md)
 - [离线交互设计稿](design/SocialDeck-UI.html)
 
 ## 项目结构

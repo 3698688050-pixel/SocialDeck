@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
+import { version as APP_VERSION } from '../package.json';
 import { MemorySettings, type MemoryAction } from './MemorySettings';
 import { NotificationSettings } from './NotificationSettings';
 import { SoundSettings } from './SoundSettings';
@@ -53,8 +54,6 @@ export interface SettingsPageProps {
   onClose: () => void;
   onRetryLoad: () => void;
 }
-
-const APP_VERSION = '0.1.0';
 
 const THEME_OPTIONS: readonly {
   value: Theme;

@@ -1,3 +1,4 @@
+import { version as packageVersion } from '../package.json';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from './App';
@@ -53,6 +54,7 @@ describe('设置页面', () => {
     expect(screen.getByRole('radio', { name: /跟随系统/ })).not.toBeChecked();
     expect(screen.getByText('当前')).toBeInTheDocument();
     expect(screen.getByText('官方网页管理')).toBeInTheDocument();
+    expect(settingsRegion().getByText(packageVersion)).toBeInTheDocument();
     expect(bridge.calls).toContain('open_settings');
     expect(settingsRegion().getByRole('button', { name: /返回当前平台/ })).toBeEnabled();
   });

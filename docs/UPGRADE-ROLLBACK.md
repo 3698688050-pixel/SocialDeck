@@ -1,4 +1,15 @@
-# SocialDeck 1.5 升级与回退说明
+# SocialDeck 升级与回退
+
+## v1.7.1 · Windows x64 便携版
+
+1. 保存未发送内容，等待上传和下载完成。退出 SocialDeck；若使用后台驻留，请确认旧进程已退出。
+2. 下载 [v1.7.1 发布附件](https://github.com/3698688050-pixel/SocialDeck/releases/tag/v1.7.1)中的便携包与 `SHA256SUMS.txt`。可运行 `Get-FileHash .\SocialDeck-v1.7.1-win-x64.zip -Algorithm SHA256`，与同名行核对。
+3. 解压到新目录，运行 `SocialDeck.exe`，打开设置核对版本为 1.7.1。若使用快捷方式，请确保它指向新文件。
+4. 回退时先退出新版，再从保留的旧目录运行 v1.7。不要在两个版本间同时使用同一份数据。
+
+本次相对 v1.7 不改变应用标识、用户目录或数据库结构。无需删除或移动 `%LOCALAPPDATA%\app.socialdeck.desktop`。更换 EXE 不能撤销使用期间的账号或内容变更。
+
+## 历史记录：1.5 升级与回退
 
 日期：2026-12-20。适用于 01–07 轮累计的 1.5 累积测试版（程序包版本仍是 `0.1.0`，未打发布标签）。
 

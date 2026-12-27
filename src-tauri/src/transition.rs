@@ -400,11 +400,17 @@ impl Layer {
                 return false;
             }
             SURFACE.with(|slot| {
-                let mut guard = slot.borrow_mut();
+                // Moving the host during UpdateLayeredWindow can re-enter the UI.
+                let Ok(mut guard) = slot.try_borrow_mut() else {
+                    return false;
+                };
                 if !guard
                     .as_ref()
                     .is_some_and(|c| c.width == w && c.height == h)
                 {
+                    // No stale surface is usable at the new size. Drop its DIB
+                    // before allocating the next one, not after the RHS returns.
+                    drop(guard.take());
                     *guard = SurfaceCache::create(w, h);
                 }
                 let Some(cache) = guard.as_mut() else {
@@ -516,16 +522,24 @@ fn fill_liquid_glass(
     let pack = |r: u32, g: u32, b: u32, a: u32| (a << 24) | (r << 16) | (g << 8) | b;
     let lut_len = w + h;
     lut.prepare(lut_len);
+    let base_af = base_a / 255.0;
+    let background = pack(
+        (base_r * base_af).round() as u32,
+        (base_g * base_af).round() as u32,
+        (base_b * base_af).round() as u32,
+        base_a.round() as u32,
+    );
     for d in 0..lut_len {
         let u = d as f32 * inv_diag;
         let dist = u - sweep_center;
         let norm = dist / sweep_half;
-        let band = if norm.abs() < 1.0 {
-            let c = (norm * std::f32::consts::FRAC_PI_2).cos();
-            c * c
-        } else {
-            0.0
-        };
+        // Outside the sweep both highlight terms are zero.
+        if norm.abs() >= 1.0 {
+            lut.packed.push(background);
+            continue;
+        }
+        let c = (norm * std::f32::consts::FRAC_PI_2).cos();
+        let band = c * c;
         // Subtle prismatic tint slightly offset on the trailing/leading edge.
         let disp = if (norm - 0.35).abs() < 0.65 {
             let c = ((norm - 0.35) / 0.65 * std::f32::consts::FRAC_PI_2).cos();
@@ -572,61 +586,36 @@ fn fill_liquid_glass(
     let r2 = (radius * radius) as i32;
     let r_inner2 = ((radius.saturating_sub(2)) * (radius.saturating_sub(2))) as i32;
 
-    for y in 0..h {
-        let row = &mut pixels[y * w..(y + 1) * w];
-        let is_top = y < 2;
-        let is_bottom = y >= h - 1;
-        let in_corner_y = y < radius || y >= h - radius;
-        if !in_corner_y {
-            let left_end = 2.min(w);
-            row[..left_end].fill(rim_top);
-            if w > left_end {
-                let right_start = w.saturating_sub(1).max(left_end);
-                let span = right_start - left_end;
-                let start = left_end + y;
-                // Whole-row memcpy from the pre-packed LUT (was a per-pixel pack loop).
-                if span > 0 && start + span <= lut.packed.len() {
-                    row[left_end..right_start].copy_from_slice(&lut.packed[start..start + span]);
-                }
-                row[right_start..].fill(rim_soft);
-            }
+    for (y, row) in pixels.chunks_exact_mut(w).take(h).enumerate() {
+        let edge = y.min(h - 1 - y);
+        let rounded = edge < radius;
+        // Preserve the original straight-row rule even for very small panes.
+        row[..2].fill(rim_top);
+        if rounded && y < 2 {
+            row[2..].fill(rim_top);
+        } else if rounded && y == h - 1 {
+            row[2..].fill(rim_soft);
+        } else {
+            row[2..w - 1].copy_from_slice(&lut.packed[y + 2..y + w - 1]);
+            row[w - 1] = rim_soft;
+        }
+        if !rounded {
             continue;
         }
-        for (x, out) in row.iter_mut().enumerate() {
-            // Rounded-corner mask with 2px rim check.
-            let cx = if x < radius {
-                Some(radius - 1 - x)
-            } else if x >= w - radius {
-                Some(x - (w - radius))
-            } else {
-                None
-            };
-            let cy = if y < radius {
-                Some(radius - 1 - y)
-            } else if y >= h - radius {
-                Some(y - (h - radius))
-            } else {
-                None
-            };
-            if let (Some(dx), Some(dy)) = (cx, cy) {
-                let dist2 = (dx * dx + dy * dy) as i32;
-                if dist2 > r2 {
-                    *out = 0;
-                    continue;
-                }
-                if dist2 >= r_inner2 {
-                    *out = if y < radius { rim_top } else { rim_soft };
-                    continue;
-                }
+
+        // Only the two short edge spans need the mask. Mirror them and
+        // leave the already copied interior untouched.
+        let dy = radius - 1 - edge;
+        let rim = if y < radius { rim_top } else { rim_soft };
+        for x in 0..radius {
+            let dx = radius - 1 - x;
+            let dist2 = (dx * dx + dy * dy) as i32;
+            if dist2 < r_inner2 {
+                break;
             }
-            if is_top || x < 2 {
-                *out = rim_top;
-            } else if is_bottom || x >= w - 1 {
-                *out = rim_soft;
-            } else {
-                let d = x + y;
-                *out = lut.packed[d];
-            }
+            let color = if dist2 > r2 { 0 } else { rim };
+            row[x] = color;
+            row[w - 1 - x] = color;
         }
     }
 }
@@ -660,25 +649,10 @@ pub fn finish_loading() {
 }
 
 pub fn follow_owner() {
+    // WM_MOVE may arrive much faster than the animation timer. Reposition
+    // the existing layered window; only the timer needs to advance the sheen.
     if let Some(layer) = LAYER.get().filter(|l| l.start.is_some()) {
-        if layer.liquid {
-            let now = Instant::now();
-            let elapsed_ms = now
-                .saturating_duration_since(layer.start.unwrap())
-                .as_millis();
-            let ending_ms = layer
-                .ending_since
-                .map(|end| now.saturating_duration_since(end).as_millis());
-            let Some((env, sweep_phase)) =
-                liquid_motion(elapsed_ms, layer.hold_until_loaded, ending_ms)
-            else {
-                cancel();
-                return;
-            };
-            if !layer.render_liquid(env, sweep_phase) {
-                cancel();
-            }
-        } else if !layer.align() {
+        if !layer.align() {
             cancel();
         }
     }
@@ -688,9 +662,14 @@ fn resize(frame: Frame) {
     let Some(mut layer) = LAYER.get().filter(|l| l.start.is_some()) else {
         return;
     };
+    let changed = (layer.frame.width, layer.frame.height) != (frame.width, frame.height);
     layer.frame = frame;
     LAYER.set(Some(layer));
-    follow_owner();
+    if layer.liquid && changed {
+        layer.tick();
+    } else {
+        follow_owner();
+    }
 }
 
 fn start(host: &Host, frame: Frame, liquid: bool, hold_until_loaded: bool) -> bool {
@@ -870,6 +849,48 @@ mod tests {
         assert!(env_wait > 0.7 && env_wait <= 1.0);
         assert!(sweep_b > sweep_a && sweep_c < sweep_b);
         assert!(liquid_motion(1000, true, Some(LIQUID_FADE_OUT_MS)).is_none());
+    }
+
+    #[test]
+    fn liquid_glass_edges_match_the_reference_mask() {
+        let mut lut = SheenLut::new();
+        for (w, h) in [
+            (4, 4),
+            (9, 15),
+            (16, 18),
+            (93, 53),
+            (151, 121),
+            (1920, 1080),
+        ] {
+            let mut buf = vec![0; w * h];
+            fill_liquid_glass(&mut buf, w, h, 1.0, 0.57, true, &mut lut);
+            let r = 14usize.min(w / 8).min(h / 8);
+            for y in 0..h {
+                let ey = y.min(h - 1 - y);
+                for x in 0..w {
+                    let ex = x.min(w - 1 - x);
+                    let dist = if ey < r && ex < r {
+                        Some((r - 1 - ex).pow(2) + (r - 1 - ey).pow(2))
+                    } else {
+                        None
+                    };
+                    let expected = match dist {
+                        Some(d) if d > r * r => 0,
+                        Some(d) if d >= r.saturating_sub(2).pow(2) => {
+                            if y < r {
+                                0x54545454
+                            } else {
+                                0x28282828
+                            }
+                        }
+                        _ if x < 2 || (ey < r && y < 2) => 0x54545454,
+                        _ if x == w - 1 || (ey < r && y == h - 1) => 0x28282828,
+                        _ => lut.packed[x + y],
+                    };
+                    assert_eq!(buf[y * w + x], expected, "at {x},{y} in {w}x{h}");
+                }
+            }
+        }
     }
 
     #[test]
