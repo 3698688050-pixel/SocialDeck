@@ -1,4 +1,5 @@
 mod deck;
+mod gmail_theme;
 pub mod mail;
 pub mod mail_accounts;
 pub mod mail_client;
@@ -89,6 +90,7 @@ enum Event {
         Box<Result<mail_workspace::Response, &'static str>>,
         Sender<Result<mail_workspace::Response, &'static str>>,
     ),
+    RefreshGmailTheme,
     WebmailShortcut(Site),
     WebmailExternal(tauri::Url),
     WebmailSignal(workspace::WorkspaceId, u64, native::Signal),
@@ -353,7 +355,9 @@ async fn get_preferences(
     store: State<'_, SettingsStore>,
 ) -> Result<Preferences, &'static str> {
     authorize(&webview)?;
-    store.reload()
+    let prefs = store.reload()?;
+    let _ = webview.state::<Control>().send(Event::RefreshGmailTheme);
+    Ok(prefs)
 }
 #[tauri::command]
 async fn save_preferences(
@@ -362,7 +366,9 @@ async fn save_preferences(
     preferences: Preferences,
 ) -> Result<Preferences, &'static str> {
     authorize(&webview)?;
-    store.change(|current| current.theme = preferences.theme)
+    let saved = store.change(|current| current.theme = preferences.theme)?;
+    let _ = webview.state::<Control>().send(Event::RefreshGmailTheme);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -508,6 +514,9 @@ pub fn run() {
                         return;
                     }
                     events.quit();
+                }
+                WindowEvent::ThemeChanged(_) => {
+                    let _ = events.send(Event::RefreshGmailTheme);
                 }
                 WindowEvent::Moved(_) => transition::follow_owner(),
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }

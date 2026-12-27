@@ -847,7 +847,7 @@ impl Manager {
         let instance = self.next_instance;
         let gmail_mode = mail_entry_mode() == "gmail-primary" && allows_gmail_url(&url);
         #[cfg(feature = "smoke")]
-        let url = if gmail_mode && std::env::args().any(|a| a == "gmail-perf") {
+        let url = if gmail_mode && std::env::args().any(|a| matches!(a.as_str(), "gmail-perf" | "gmail-theme")) {
             crate::smoke::local_url(Site::X)
                 .unwrap()
                 .join("/gmail")
@@ -901,6 +901,9 @@ impl Manager {
         if !verified {
             let _ = view.close();
             return Err("webmail_storage");
+        }
+        if gmail_mode && scope.account_id.as_str() == GMAIL_ACCOUNT {
+            crate::gmail_theme::sync(&self.host, &view);
         }
         let lang = self
             .host
@@ -1402,6 +1405,16 @@ impl Manager {
                     }
                     continue;
                 }
+                Event::RefreshGmailTheme => {
+                    if let Some(mail) = self.embedded_webmail.as_ref().filter(|mail| {
+                        mail_entry_mode() == "gmail-primary"
+                            && mail.workspace == self.index.active
+                            && mail.account_id.as_str() == GMAIL_ACCOUNT
+                    }) {
+                        crate::gmail_theme::sync(&self.host, &mail.view);
+                    }
+                    continue;
+                }
                 Event::WebmailExternal(url) => {
                     crate::transfers::external(&self.host, &url);
                     continue;
@@ -1425,6 +1438,12 @@ impl Manager {
                         Signal::Completed(id, ..) if webmail.navigation == Some(id) => {
                             webmail.navigation = None;
                             webmail.loading = false;
+                            // Reapply to a new renderer after a sign-in redirect.
+                            if mail_entry_mode() == "gmail-primary"
+                                && webmail.account_id.as_str() == GMAIL_ACCOUNT
+                            {
+                                crate::gmail_theme::sync(&self.host, &webmail.view);
+                            }
                             if self.panel == Panel::Mail {
                                 let _ = self
                                     .host

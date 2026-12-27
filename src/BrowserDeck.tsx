@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { ArrowLeftIcon, ChevronDownIcon, RefreshIcon } from './icons';
 import { makeTranslator, type ResolvedUi } from './i18n';
 import { SITE_NAMES, SITE_ORDER, type DeckState, type DeckAction, type SiteId } from './model';
@@ -25,6 +25,14 @@ const labels = {
   },
 } satisfies Record<ResolvedUi, Record<string, string>>;
 
+export function PaneMark({ side, ui }: { side: DeckState['focus']; ui: ResolvedUi }) {
+  return (
+    <span aria-hidden="true" className="pane-mark" data-side={side}>
+      {labels[ui][side].slice(0, 1)}
+    </span>
+  );
+}
+
 type Props = {
   deck: DeckState;
   ui: ResolvedUi;
@@ -41,9 +49,21 @@ function leftWidth(ratio: number) {
 
 function Divider({ deck, ui, busy, onAction }: Props) {
   const text = labels[ui];
+  const handle = useRef<HTMLDivElement>(null);
+  const [available, setAvailable] = useState(0);
+  useLayoutEffect(() => {
+    const container = handle.current?.parentElement;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setAvailable(entry.contentRect.width - gap));
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
   const drag = useRef<{ id: number; start: number; offset: number } | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
   const clamp = (value: number) => Math.max(1, Math.min(99, Math.round(value)));
+  // Reflect the native 420px minimum, not a stored ratio that no longer fits.
+  const minPercent = available > 0 ? Math.min(50, minimum / available * 100) : 1;
+  const visible = Math.round(Math.max(minPercent, Math.min(100 - minPercent, preview ?? deck.ratio)));
   function commit(value: number) {
     if (!busy && value !== deck.ratio) onAction({ kind: 'ratio', value });
   }
@@ -61,10 +81,11 @@ function Divider({ deck, ui, busy, onAction }: Props) {
   return (
     <>
       <div
+        ref={handle}
         className="deck-divider" data-deck="divider" role="separator" aria-orientation="vertical"
         aria-label={text.resize} aria-description={text.guide} title={text.guide}
-        aria-valuemin={1} aria-valuemax={99} aria-valuenow={preview ?? deck.ratio}
-        aria-valuetext={`${preview ?? deck.ratio}%`} aria-disabled={busy} tabIndex={busy ? -1 : 0}
+        aria-valuemin={Math.round(minPercent)} aria-valuemax={Math.round(100 - minPercent)} aria-valuenow={visible}
+        aria-valuetext={`${text.left} ${visible}% · ${text.right} ${100 - visible}%`} aria-disabled={busy} tabIndex={busy ? -1 : 0}
         onPointerDown={(event) => {
           if (busy || event.button !== 0 || drag.current) return;
           const offset = event.clientX - event.currentTarget.getBoundingClientRect().left;
@@ -98,15 +119,12 @@ function Divider({ deck, ui, busy, onAction }: Props) {
           }
         }}
       />
-      {preview !== null && (
-        <span
-          className="deck-preview"
-          aria-hidden="true"
-          style={{ '--deck-preview-left': leftWidth(preview) } as CSSProperties}
-        >
-          <span>{preview}%</span>
-        </span>
-      )}
+      <span
+        className="deck-preview" data-dragging={preview !== null} aria-hidden="true"
+        style={{ '--deck-preview-left': leftWidth(preview ?? deck.ratio) } as CSSProperties}
+      >
+        <span>{visible}% · {100 - visible}%</span>
+      </span>
     </>
   );
 }
@@ -196,6 +214,7 @@ export function BrowserDeck({ deck, ui, busy, onAction }: Props) {
               aria-label={label} aria-description={`${pane.host} · ${phase}`} aria-pressed={focused}
               title={`${label} · ${pane.host} · ${phase}`} disabled={busy}
               onClick={() => onAction({ kind: 'focus', site: pane.site })}>
+              {split && <PaneMark side={side} ui={ui} />}
               <span className="deck-status" data-phase={loading ? 'loading' : retryable ? 'warning' : 'ready'} />
               <span className="deck-identity"><strong>{name}</strong><bdi>{pane.host || phase}</bdi></span>
             </button>
@@ -210,8 +229,8 @@ export function BrowserDeck({ deck, ui, busy, onAction }: Props) {
           </div>
         );
       })}
-      <div key={divided ? left.site : active.site} aria-hidden="true" className="deck-frame" data-active={!divided || active === left} />
-      {divided && <div key={right.site} aria-hidden="true" className="deck-frame deck-right" data-active={active === right} />}
+      <div key={divided ? left.site : active.site} aria-hidden="true" className="deck-frame" data-side={divided ? 'left' : deck.focus} data-active={!divided || active === left} />
+      {divided && <div key={right.site} aria-hidden="true" className="deck-frame deck-right" data-side="right" data-active={active === right} />}
       {divided && <Divider deck={deck} ui={ui} busy={busy} onAction={onAction} />}
     </section>
   );

@@ -100,3 +100,16 @@ describe('BrowserDeck', () => {
     expect(onAction.mock.calls.flat()).toEqual([{ kind: 'ratio', value: 43 }, { kind: 'ratio', value: 50 }]);
   });
 });
+
+it('labels both sides of a collapsed pair, including the actual focused frame', () => {
+  const { container, rerender } = render(
+    <BrowserDeck deck={{ ...deck, collapsed: true }} ui="en" busy={false} onAction={vi.fn()} />,
+  );
+  expect(Array.from(container.querySelectorAll('.pane-mark'), n => n.textContent)).toEqual(['L', 'R']);
+  expect(container.querySelector('.deck-frame[data-active=true]')).toHaveAttribute('data-side', 'right');
+  expect(container.querySelector('.deck-preview')).toBeNull();
+  rerender(<BrowserDeck deck={{ ...deck, ratio: 55 }} ui="zhHant" busy={false} onAction={vi.fn()} />);
+  expect(screen.getByRole('separator')).toHaveAttribute('aria-valuetext', '左欄 55% · 右欄 45%');
+  expect(container.querySelector('.deck-preview')).toHaveTextContent('55% · 45%');
+  expect(container.querySelectorAll('.deck-frame')).toHaveLength(2);
+});

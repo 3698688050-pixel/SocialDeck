@@ -17,7 +17,7 @@ import {
   WorkspaceIcon,
 } from './icons';
 import type { PromptChoice } from './SettingsPage';
-import { BrowserDeck } from './BrowserDeck';
+import { BrowserDeck, PaneMark } from './BrowserDeck';
 
 const SettingsPage = lazy(() =>
   import('./SettingsPage').then((module) => ({ default: module.SettingsPage })),
@@ -123,8 +123,10 @@ function PhaseTag({ phase, t }: { phase: Snapshot['phase']; t: Translate }) {
   );
 }
 
-const PlatformButton = memo(function PlatformButton({ id, selected, disabled, onRequest }: {
+const PlatformButton = memo(function PlatformButton({ id, selected, side, ui, disabled, onRequest }: {
   id: SiteId;
+  side?: 'left' | 'right';
+  ui: ResolvedUi;
   selected: boolean;
   disabled: boolean;
   onRequest: (site: SiteId) => void;
@@ -134,6 +136,7 @@ const PlatformButton = memo(function PlatformButton({ id, selected, disabled, on
       title={`${SITE_NAMES[id]} · Ctrl+${SITE_ORDER.indexOf(id) + 1}`}
       aria-keyshortcuts={`Control+${SITE_ORDER.indexOf(id) + 1}`}
       disabled={disabled} onClick={() => onRequest(id)}>
+      {side && <PaneMark side={side} ui={ui} />}
       <SiteIcon site={id} />
       <span className="site-name">{SITE_NAMES[id]}</span>
     </button>
@@ -141,6 +144,7 @@ const PlatformButton = memo(function PlatformButton({ id, selected, disabled, on
 });
 
 interface RailProps {
+  ui: ResolvedUi;
   t: Translate;
   state: Snapshot | undefined;
   error: boolean;
@@ -162,6 +166,7 @@ interface RailProps {
 }
 
 function Rail({
+  ui,
   t,
   state,
   error,
@@ -187,6 +192,8 @@ function Rail({
   const targetName = state ? SITE_NAMES[state.target] : undefined;
   const navDisabled = error || busy;
   const workspaceDisabled = error || !state || busy;
+  const panes = state?.panel === 'rail' && state.deck.split && state.deck.panes.length === 2
+    ? state.deck.panes : undefined;
   const selectedIndex = mailOpen ? SITE_ORDER.length : state?.active && SITE_ORDER.indexOf(state.active);
 
   return (
@@ -222,7 +229,8 @@ function Rail({
         )}
         {SITE_ORDER.map((id) => (
           <PlatformButton key={id} id={id} selected={!mailOpen && state?.active === id}
-            disabled={navDisabled} onRequest={onRequest} />
+            side={panes?.[0].site === id ? 'left' : panes?.[1].site === id ? 'right' : undefined}
+            ui={ui} disabled={navDisabled} onRequest={onRequest} />
         ))}
         <button
           type="button"
@@ -812,6 +820,7 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
   return (
     <div className="app-frame" data-glass={state?.glass_transition ?? 'off'}>
       <Rail
+        ui={ui}
         t={t}
         state={state && optimisticActive ? { ...state, active: optimisticActive } : state}
         error={connectionError}

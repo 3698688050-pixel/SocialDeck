@@ -15,6 +15,7 @@ use std::{
 use tauri::{Manager as _, PhysicalSize};
 
 mod glass;
+mod gmail_theme;
 mod isolation;
 mod perf;
 mod ui03;
@@ -303,6 +304,8 @@ pub fn start(host: Host, control: Control) {
                 ui05::exercise(&host, &control);
             } else if std::env::args().any(|arg| arg == "ui06") {
                 ui06::exercise(&host, &control);
+            } else if std::env::args().any(|arg| arg == "gmail-theme") {
+                gmail_theme::exercise(&host, &control);
             } else if std::env::args().any(|arg| arg == "gmail-perf") {
                 perf::gmail(&control);
             } else if std::env::var_os("SOCIALDECK_PERF").is_some() {

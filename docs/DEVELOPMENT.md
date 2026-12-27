@@ -1,5 +1,11 @@
 # SocialDeck 开发进度
 
+## v1.7.3 · 2026-12-27
+
+- **Gmail 原生主题同步**：`src-tauri/src/gmail_theme.rs` 通过 WebView2 `SetDefaultBackgroundColor`、`SetPreferredColorScheme` 与 `Emulation.setAutoDarkModeOverride` 同步深浅色；在 `get_preferences`、`save_preferences`、`WindowEvent::ThemeChanged` 和导航完成时触发刷新，仅作用于 `gmail-primary` 下的内置 Gmail 视图。
+- **分屏左右标记与焦点区分**：`src/App.tsx`、`src/BrowserDeck.tsx`、`src/browser-deck.css` 新增 `PaneMark` 角标、左右栏独立配色变量（含浅色与 `forced-colors`）、基于 `420px` 最小栏宽动态计算的分隔条 `aria-value*` 与悬停/聚焦/拖动百分比提示。
+- **测试**：新增 `src-tauri/src/smoke/gmail_theme.rs` 与 `tests/window.rs::gmail_follows_the_app_theme_without_reloading`，并在 `ui04.rs`、`src/App.test.tsx`、`src/BrowserDeck.test.tsx` 补充分屏角标与焦点框断言。详情见 [v1.7.3 发布说明](RELEASE-v1.7.3.md)。
+
 ## v1.7.1 · 2026-12-27
 
 - Windows 过渡层在 `src-tauri/src/transition.rs`。移动窗口只对齐已有覆盖层，尺寸变化由 `resize` 重新绘制，动画由定时器推进。圆角计算仅处理边缘，缩放不再同时保留两张大位图。

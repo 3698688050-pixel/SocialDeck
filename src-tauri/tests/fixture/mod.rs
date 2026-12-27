@@ -254,6 +254,44 @@ pub fn verify_ui03() {
     cleanup_root(&root);
 }
 
+pub fn verify_gmail_theme() {
+    let id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+        .to_string();
+    let root = std::env::temp_dir().join(format!("SocialDeck-smoke-{id}"));
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("settings.json"),
+        r#"{"theme":"dark","languages":{"ui":"zhHans","web":"interface"}}"#,
+    )
+    .unwrap();
+    let server = serve("<style>html{background:white;color:black}</style>");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_socialdeck"))
+        .env("SOCIALDECK_TEST_ID", &id)
+        .env("SOCIALDECK_LOCAL_PORT", server.addr.port().to_string())
+        .env("SOCIALDECK_MAIL_ENTRY_MODE", "gmail-primary")
+        .arg("gmail-theme")
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            cleanup_root(&root);
+            assert!(status.success(), "gmail-theme: {status}");
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(100) {
+            let _ = child.kill();
+            let _ = child.wait();
+            cleanup_root(&root);
+            panic!("Gmail theme smoke test timed out");
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 pub fn verify_glass() {
     let server = serve("<style>html{background:rgb(96,144,144)}</style>");
     for (mode, gpu) in [

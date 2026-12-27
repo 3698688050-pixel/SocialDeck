@@ -58,6 +58,15 @@ fn first_launch(host: &Host, c: &Control, rail: &crate::View) {
     assert_eq!(split.low_memory, [false; 4]);
     let wa_id = split.ids[Site::Whatsapp as usize].unwrap();
     let x_id = split.ids[Site::X as usize].unwrap();
+    wait_until(
+        rail,
+        8,
+        "split badges and native-frame focus",
+        r#"document.querySelector(".site-button.whatsapp .pane-mark[data-side=left]") &&
+           document.querySelector(".site-button.x .pane-mark[data-side=right]") &&
+           document.querySelector(".deck-bar[data-focused=true] .pane-mark[data-side=left]") &&
+           document.querySelector(".deck-frame[data-active=true][data-side=left]")"#,
+    );
     println!("PASS split view opens X alongside WhatsApp in foreground");
 
     // 2. Selecting the already-open peer via rail only transfers focus without recreating.
@@ -108,6 +117,15 @@ fn first_launch(host: &Host, c: &Control, rail: &crate::View) {
     });
     assert_eq!(swapped.ids[Site::X as usize], Some(x_id));
     assert_eq!(swapped.ids[Site::Telegram as usize], Some(tg_id));
+    wait_until(
+        rail,
+        8,
+        "swap updates both badges and active frame",
+        r#"document.querySelector(".site-button.x .pane-mark[data-side=left]") &&
+           document.querySelector(".site-button.telegram .pane-mark[data-side=right]") &&
+           document.querySelector(".deck-bar[data-focused=true] .pane-mark[data-side=right]") &&
+           document.querySelector(".deck-frame[data-active=true][data-side=right]")"#,
+    );
     println!("PASS divider resize (55%) and swap preserve panes and focus");
 
     // 5. Retry left pane (X) without refreshing or recreating right pane (Telegram).

@@ -331,3 +331,25 @@ describe('侧栏状态', () => {
     await waitFor(() => expect(bridge.calls).toContain('mail_accounts:default:openWebmail'));
   });
 });
+
+it('maps rail markers to the latest pane order, not platform order, and clears them outside split view', async () => {
+  const bridge = new FakeBridge();
+  bridge.space().split = true;
+  bridge.space().right = 'telegram';
+  bridge.snapshot.mail_entry_mode = 'gmail-primary';
+  const { container } = render(<App bridge={bridge} />);
+  const pin = (site: string) => container.querySelector(`.site-button.${site} .pane-mark`);
+  await waitFor(() => expect(pin('whatsapp')).toHaveTextContent('左'));
+  expect(pin('telegram')).toHaveTextContent('右');
+  expect(pin('x')).toBeNull();
+  expect(screen.getByRole('button', { name: 'WhatsApp' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(screen.getByRole('button', { name: '交换左右位置' }));
+  await waitFor(() => expect(pin('whatsapp')).toHaveTextContent('右'));
+  expect(pin('telegram')).toHaveTextContent('左');
+  await act(async () => bridge.openMail());
+  expect(container.querySelector('.pane-mark')).toBeNull();
+  await act(async () => bridge.closeMail());
+  expect(pin('telegram')).toHaveTextContent('左');
+  fireEvent.click(screen.getByRole('button', { name: '只保留当前栏' }));
+  await waitFor(() => expect(container.querySelector('.pane-mark')).toBeNull());
+});

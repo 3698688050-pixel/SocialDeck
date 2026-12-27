@@ -18,6 +18,12 @@ fn glass_overlay() {
 }
 
 #[test]
+fn gmail_follows_the_app_theme_without_reloading() {
+    let _serial = WINDOW_TEST.lock().unwrap_or_else(|err| err.into_inner());
+    fixture::verify_gmail_theme();
+}
+
+#[test]
 fn isolates_workspaces_and_language() {
     let _serial = WINDOW_TEST.lock().unwrap_or_else(|err| err.into_inner());
     fixture::verify();

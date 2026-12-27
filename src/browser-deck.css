@@ -240,10 +240,10 @@
 }
 .deck-divider::before {
   content: '';
-  width: 4px;
-  height: 46px;
+  width: 6px;
+  height: 42px;
   border-radius: var(--radius-4);
-  background: var(--scrollbar);
+  background: repeating-linear-gradient(var(--color-text-tertiary) 0 2px, transparent 2px 5px);
 }
 .deck-divider:hover, .deck-divider:active, .deck-divider:focus-visible {
   background: var(--selected);
@@ -257,26 +257,24 @@
 
 .deck-preview {
   position: absolute;
-  left: var(--deck-preview-left);
-  width: var(--deck-gap);
+  inset: 0 0 auto;
+  z-index: 2;
+  visibility: hidden;
   height: 52px;
-  display: grid;
-  place-content: center;
   pointer-events: none;
 }
 .deck-preview::before {
   content: '';
   position: absolute;
-  inset: 0 auto 0 4px;
+  inset: 0 auto 0 calc(var(--deck-preview-left) + 4px);
   width: 2px;
   background: var(--color-indigo);
 }
 .deck-preview span {
-  position: relative;
-  padding: 2px var(--space-2);
-  border-radius: var(--radius-6);
-  color: var(--check-ink);
-  background: var(--color-indigo);
+  position: absolute;
+  top: 50%;
+  left: var(--deck-left-width);
+  transform: translate(calc(-100% - 8px), -50%);
   font-family: var(--font-monospace);
   font-size: var(--font-size-micro);
   font-variant-numeric: tabular-nums;
@@ -296,4 +294,92 @@
   .deck-bar .deck-title { padding-inline: var(--space-2); gap: var(--space-1); }
   .deck-bar .deck-identity bdi { display: none; }
   .deck-retry span { display: none; }
+}
+
+/* Split view: only paint inside the existing 112 / 52 / 10 / 3 px shell. */
+.app-frame {
+  --pane-left: #a69aff;
+  --pane-right: #4dd8bd;
+}
+:root[data-resolved-theme='light'] .app-frame,
+:root[data-theme='light'] .app-frame {
+  --pane-left: #6253ce;
+  --pane-right: #087f72;
+}
+
+.pane-mark[data-side='left'], .deck-bar[data-side='left'], .deck-frame[data-side='left'] {
+  --pane-ink: var(--pane-left);
+}
+.pane-mark[data-side='right'], .deck-bar[data-side='right'], .deck-frame[data-side='right'] {
+  --pane-ink: var(--pane-right);
+}
+
+.pane-mark {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--color-text-tertiary);
+  background-color: var(--color-bg-level-1);
+  border: 1px solid var(--color-border-tertiary);
+  border-radius: var(--radius-6);
+  font-size: var(--font-size-micro);
+  line-height: 1;
+  font-weight: var(--font-weight-semibold);
+  pointer-events: none;
+}
+.site-button .pane-mark {
+  position: absolute;
+  top: 6px;
+  right: 5px;
+  width: 18px;
+  height: 18px;
+}
+[aria-pressed='true'] > .pane-mark {
+  color: var(--pane-ink);
+  border-color: currentColor;
+  background: color-mix(in srgb, var(--pane-ink) 10%, var(--color-bg-level-1));
+}
+.app-frame .platforms:has([aria-pressed='true'] .pane-mark[data-side='right']) .rail-capsule {
+  --color-indigo: var(--pane-right);
+  --selected: color-mix(in srgb, var(--pane-right) 14%, var(--color-bg-level-1));
+}
+.app-frame .platforms:has([aria-pressed='true'] .pane-mark[data-side='left']) .rail-capsule {
+  --color-indigo: var(--pane-left);
+  --selected: color-mix(in srgb, var(--pane-left) 14%, var(--color-bg-level-1));
+}
+.app-frame .browser-deck:not([data-layout='single']) .deck-bar[data-focused='true'] {
+  background: color-mix(in srgb, var(--pane-ink) 10%, var(--color-bg-level-1));
+  box-shadow: none;
+}
+:root .app-frame .browser-deck:not([data-layout='single']) .deck-bar .deck-title[aria-pressed='true'] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.browser-deck:not([data-layout='single']) .deck-status[data-phase='ready'] {
+  display: none;
+}
+.browser-deck:not([data-layout='single']) .deck-frame[data-active='true'] {
+  border-color: var(--pane-ink);
+}
+/* WebView2 owns the entire area below the toolbar except the narrow gutter. */
+.deck-preview[data-dragging='true'],
+.deck-divider[aria-disabled='false']:is(:hover, :focus-visible, :active) + .deck-preview {
+  visibility: visible;
+}
+.deck-preview span {
+  white-space: nowrap;
+  color: var(--color-text-primary);
+  background: var(--color-bg-level-2);
+  border: 1px solid var(--color-border-tertiary);
+  padding: 5px 8px;
+  border-radius: var(--radius-8);
+  box-shadow: 0 2px 8px #0002;
+}
+@media (forced-colors: active) {
+  .browser-deck:not([data-layout='single']) .deck-frame[data-active='true'] { border-color: Highlight; }
+  [aria-pressed='true'] > .pane-mark { color: Highlight; }
+  .deck-divider::before { background: ButtonText; }
 }

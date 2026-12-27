@@ -2,13 +2,14 @@
 
 SocialDeck 是一款 Windows x64 桌面应用，可以在一个窗口里使用 WhatsApp、X、Instagram、Telegram 和 Gmail。支持双栏分屏、独立工作空间和后台站点内存管理，登录仍通过各平台的官方页面完成。
 
-**[下载 v1.7.1 便携包](https://github.com/3698688050-pixel/SocialDeck/releases/download/v1.7.1/SocialDeck-v1.7.1-win-x64.zip)** · [全部附件与 SHA-256](https://github.com/3698688050-pixel/SocialDeck/releases/tag/v1.7.1) · [更新说明](docs/RELEASE-v1.7.1.md)
+**[下载 v1.7.3 便携包](https://github.com/3698688050-pixel/SocialDeck/releases/download/v1.7.3/SocialDeck-v1.7.3-win-x64.zip)** · [全部附件与 SHA-256](https://github.com/3698688050-pixel/SocialDeck/releases/tag/v1.7.3) · [更新说明](docs/RELEASE-v1.7.3.md)
 
-## v1.7.1 更新 · 2026-12-27
+## v1.7.3 更新 · 2026-12-27
 
-- 拖动窗口时，正在播放的玻璃动画跟随窗口移动，不再为每个移动事件额外绘制一帧。
-- 调整窗口大小时先释放旧位图。接近 4K 的连续缩放测试中，**动画位图**峰值从 63.27 MiB 降至 31.64 MiB；这不是整机或网页的常驻内存。
-- 设置页显示实际构建版本。希望保留后台消息但减少动画的用户，可以使用低特效启动器。
+- **Gmail 原生深浅色主题同步**：在 `gmail-primary` 模式下为内置 Gmail 视图同步 WebView2 背景色、首选配色方案与自动深色模式，跟随应用主题与系统主题切换，不重载页面、不丢失编辑内容，也不影响其他社交站点。
+- **分屏左右标记与焦点区分**：分屏模式下，侧栏对应站点按钮和顶部工具栏显示 `左`/`右`（英文 `L`/`R`）角标；左右栏采用独立色相区分焦点胶囊、工具栏底色与原生内容框边框，并支持 `forced-colors` 高对比度模式。
+- **分隔条与比例提示**：改进分隔条抓手样式，按容器宽度与原生 `420px` 最小栏宽动态计算 `aria-value*` 与比例文案（如 `55% · 45%`），悬停、聚焦或拖动时显示实时比例气泡。
+- 包含 v1.7.1 的液态玻璃渲染与缩放内存优化（详情见 [v1.7.1 更新说明](docs/RELEASE-v1.7.1.md)）。
 
 ## Windows x64 便携版
 
@@ -70,7 +71,7 @@ SocialDeck 是一款 Windows x64 桌面应用，可以在一个窗口里使用 W
 ```powershell
 pnpm install --frozen-lockfile
 pnpm run build                 # TypeScript 检查 + Vite 生产构建
-pnpm run test:ui               # Vitest / Testing Library（11 文件 62 项）
+pnpm run test:ui               # Vitest / Testing Library（11 文件 64 项）
 pnpm run test:rust             # Rust 单元测试（默认 93 项）
 python tests/mail_migration.py -v  # SQLite 001→004 迁移与回滚测试（5 项）
 pnpm run test:window           # 真实 WebView2，隔离临时根（6 项）
@@ -84,6 +85,7 @@ pnpm run bundle:nsis           # 构建 NSIS 安装包（@tauri-apps/cli 2.12.6�
 
 更多说明：
 
+- [v1.7.3 Gmail 主题同步与分屏视觉优化](docs/RELEASE-v1.7.3.md)
 - [v1.7.1 玻璃动画优化与测试范围](docs/RELEASE-v1.7.1.md)
 - [v1.7 发布说明](docs/RELEASE-v1.7.md)
 - [轻量动效计划与验证记录](docs/SocialDeck-Motion-Plan.md)
