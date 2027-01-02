@@ -10,7 +10,7 @@
 | `SocialDeck_0.1.0_x64-setup.exe`（NSIS，currentUser） | 4,296,867 | `26618049459FBC6A458E293D4EBE13E6A380301D02E418E2C55F15997F604924` |
 | `SocialDeck-v1.52-source.zip`（白名单精简源码） | 见交接 MD 06 记录 | 见交接 MD 06 记录 |
 
-说明：`SocialDeck-v1.52-source.zip` 为白名单精简源码（文件数、字节数与 SHA-256 见 `C:\Users\Admin\Documents\SocialDeck-v1.52.md` 第 6 节 06 记录）。已审计不含 profiles、workspaces、mail 数据、sounds、sqlite3、日志、凭据、target、node_modules 与 `.build`。
+说明：`SocialDeck-v1.52-source.zip` 为白名单精简源码（文件数、字节数与 SHA-256 见 `%USERPROFILE%\Documents\SocialDeck-v1.52.md` 第 6 节 06 记录）。已审计不含 profiles、workspaces、mail 数据、sounds、sqlite3、日志、凭据、target、node_modules 与 `.build`。
 
 ## 06 复核与修复
 

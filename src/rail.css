@@ -2315,13 +2315,13 @@ a:focus-visible {
   }
 
   .platforms {
-    --site-height: 68px;
-    --site-gap: 5px;
-    --site-pad: 10px;
+    --site-height: clamp(46px, 7.2vh, 54px);
+    --site-gap: 2px;
+    --site-pad: var(--space-2);
   }
 
   .site-button {
-    gap: 5px;
+    gap: 2px;
   }
 
   .status {

@@ -1,7 +1,7 @@
 # SocialDeck Linear 风格 UI 升级计划
 
 > 目标版本：`v1.53-ui` 规划稿  
-> 目标项目：`C:\Users\Admin\Documents\SocialDeck`  
+> 目标项目：`%USERPROFILE%\Documents\SocialDeck`<br>
 > 当前技术栈：React 19、Vite 7、TypeScript 5.9、Tauri 2、Vitest 5  
 > 计划原则：先复用，再改造，最后补缺
 >

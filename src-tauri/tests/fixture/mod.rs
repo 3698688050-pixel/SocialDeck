@@ -8,8 +8,8 @@ use std::{
     },
 };
 
-struct Server {
-    addr: std::net::SocketAddr,
+pub(super) struct Server {
+    pub(super) addr: std::net::SocketAddr,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -23,7 +23,7 @@ impl Drop for Server {
     }
 }
 
-fn start_server() -> Server {
+pub(super) fn start_server() -> Server {
     serve("")
 }
 
@@ -65,6 +65,13 @@ fn serve(style: &'static str) -> Server {
                                 .collect();
                         }
                     }
+                }
+                if path.starts_with("/muse/relay?") {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 302 Found\r\nLocation: /muse/google\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+                    );
+                    return;
                 }
                 if path.ends_with("/download") {
                     let payload = "hello-download";

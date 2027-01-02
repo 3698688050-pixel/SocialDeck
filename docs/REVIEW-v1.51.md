@@ -1,7 +1,7 @@
 # SocialDeck 1.51 第 07 轮独立只读审查
 
 - 日期：2026-12-21
-- 仓库：`C:\Users\Admin\Documents\SocialDeck`，分支 `feature/v1.51-mail`，HEAD `3efcf00`，工作树含 01–06 未提交改动
+- 仓库：`%USERPROFILE%\Documents\SocialDeck`，分支 `feature/v1.51-mail`，HEAD `3efcf00`，工作树含 01–06 未提交改动
 - 方法：只读静态审查。未修改业务代码、测试代码、配置或 Git 状态；未运行构建、测试或打包（避免写入 `target`、`node_modules` 等）；未读取真实凭据、账号或邮件。测试数字引用 06 记录，不代表本轮复跑。
 
 ## 总体结论

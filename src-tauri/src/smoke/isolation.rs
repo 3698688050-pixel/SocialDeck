@@ -180,7 +180,7 @@ pub(super) fn exercise(host: &Host, c: &Control) {
             apply: Apply::NextStart,
         })
         .unwrap();
-    assert_eq!(state.pending.len(), 4);
+    assert_eq!(state.pending.len(), Site::COUNT);
     page(host, c, Site::X, "zh-CN", "B", false);
     println!("PASS shell IPC, zh-CN / en-US request isolation, rollback, rename, retry, archive, restore, deferred reload");
 }

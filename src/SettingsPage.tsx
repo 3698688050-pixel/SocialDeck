@@ -17,8 +17,6 @@ import {
   SiteIcon,
 } from './icons';
 
-export type SettingsNotice = Notice;
-
 export type LanguagePromptMode = 'confirmWeb' | 'uiApplied';
 export type PromptChoice = 'reloadNow' | 'nextStart' | 'cancel';
 
@@ -122,7 +120,7 @@ export function SettingsPage({
   useLayoutEffect(() => {
     if (!prompt) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !saving) {
+      if (event.key === 'Escape' && !event.isComposing && !saving) {
         event.preventDefault();
         onDismissPrompt();
       }

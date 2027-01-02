@@ -1,4 +1,2 @@
-[source.crates-io]
-replace-with = "rsproxy"
-[source.rsproxy]
-registry = "sparse+https://rsproxy.cn/index/"
+# Registry mirrors belong in the developer's Cargo home. Defining the same
+# registry under two names here and there prevents even offline builds.

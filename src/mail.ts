@@ -1,5 +1,5 @@
 /** Wire types for the local shell. No credential values, paths or send command. */
-import type { SiteId, WorkspaceId } from './model';
+import type { SocialSite, WorkspaceId } from './model';
 
 export type MailAccountId = string;
 export interface AccountScope {
@@ -85,7 +85,7 @@ export interface NotificationEvent {
   workspaceId: WorkspaceId;
   origin:
     | { source: 'mail'; accountId: MailAccountId; remoteId: RemoteMessageId }
-    | { source: 'social'; platform: SiteId; eventId: string }
+    | { source: 'social'; platform: SocialSite; eventId: string }
     | { source: 'application'; accountId: MailAccountId | null; eventId: string };
   kind: 'newMail' | 'connectionChanged' | 'syncFailed' | 'reauthorizationRequired'
     | 'webNotification' | 'webNotificationPermission' | 'localTask';

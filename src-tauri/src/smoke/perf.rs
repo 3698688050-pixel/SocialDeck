@@ -14,7 +14,7 @@ const SWITCH_THRESHOLD_MS: f64 = 200.0;
 pub(super) fn gmail(c: &Control) {
     use crate::Event;
     assert!(super::local_url(Site::X).is_some());
-    for site in Site::ALL {
+    for site in Site::SOCIAL {
         if site != Site::Whatsapp {
             c.choose(site, false).unwrap();
         }
@@ -75,8 +75,10 @@ pub(super) fn gmail(c: &Control) {
     println!("MAIL restored=1");
 }
 
-pub(super) fn validate_loaded(phases: &[Option<Phase>; 4]) -> Result<(), String> {
-    if phases.iter().all(|phase| *phase == Some(Phase::Ready)) {
+pub(super) fn validate_loaded(phases: &[Option<Phase>]) -> Result<(), String> {
+    if [Site::SOCIAL.len(), Site::COUNT].contains(&phases.len())
+        && phases.iter().all(|phase| *phase == Some(Phase::Ready))
+    {
         Ok(())
     } else {
         Err(format!("PERF invalid run: not all sites Ready: {phases:?}"))
@@ -110,6 +112,15 @@ pub(super) fn validate_latencies(
     Ok(())
 }
 
+// Measure actual manager work separately from optimistic feedback and IPC inspection.
+static NATIVE: std::sync::Mutex<Option<Vec<Duration>>> = std::sync::Mutex::new(None);
+
+pub fn record_switch(elapsed: Duration) {
+    if let Some(samples) = NATIVE.lock().unwrap().as_mut() {
+        samples.push(elapsed);
+    }
+}
+
 pub fn mark_startup(stage: &str) {
     if let Ok(value) = std::env::var("SOCIALDECK_PERF") {
         let start: u128 = value.parse().unwrap();
@@ -131,9 +142,51 @@ pub(super) fn query(rail: &crate::View, js: &str) -> String {
         .expect("local rail did not answer")
 }
 
+// Local shell only. Await every IPC response before measuring the next one.
+fn startup_probe(host: &Host, c: &Control, rail: &crate::View) {
+    assert!(super::local_url(Site::Whatsapp).is_some());
+    wait(c, 30, |r| {
+        r.active == Some(Site::Whatsapp) && r.phases[Site::Whatsapp as usize] == Some(Phase::Ready)
+    });
+    assert!(host.get_webview("shared-warmup").is_none());
+    rail.eval(
+        r#"(async () => {
+        const samples = [];
+        for (let i = 0; i < 30; i++) {
+            const start = performance.now();
+            const prefs = await window.__TAURI_INTERNALS__.invoke('get_preferences');
+            if (!prefs.theme) throw Error('no theme');
+            samples.push(performance.now() - start);
+        }
+        window.ipcSamples = samples;
+    })()"#,
+    )
+    .unwrap();
+    let started = Instant::now();
+    loop {
+        let raw = query(rail, "window.ipcSamples");
+        if raw.starts_with('[') {
+            assert_eq!(serde_json::from_str::<Vec<f64>>(&raw).unwrap().len(), 30);
+            println!("PERF preferences_ms={raw}");
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "IPC timeout");
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
 pub(super) fn exercise(host: &Host, c: &Control) {
     let rail = host.get_webview("shell").unwrap();
-    for site in Site::ALL {
+    if std::env::args().any(|s| s == "startup-probe") {
+        return startup_probe(host, c, &rail);
+    }
+    let sites: &[Site] = match std::env::var("SOCIALDECK_PERF_MUSE").as_deref() {
+        Ok("1") => &Site::ALL,
+        _ => &Site::SOCIAL,
+    };
+    let count = sites.len();
+    let last = sites[count - 1];
+    for &site in sites {
         if site != Site::Whatsapp {
             c.choose(site, false).unwrap();
         }
@@ -146,14 +199,14 @@ pub(super) fn exercise(host: &Host, c: &Control) {
         });
     }
     let loaded = wait(c, 5, |r| {
-        r.phases
+        r.phases[..count]
             .iter()
             .all(|p| !matches!(p, None | Some(Phase::Creating | Phase::Loading)))
     });
     let mut loaded = loaded;
-    if validate_loaded(&loaded.phases).is_err() {
+    if validate_loaded(&loaded.phases[..count]).is_err() {
         println!("PERF initial_phases={:?}", loaded.phases);
-        for site in Site::ALL {
+        for &site in sites {
             let index = site as usize;
             if loaded.phases[index] != Some(Phase::Ready) {
                 c.choose(site, true).unwrap();
@@ -169,31 +222,32 @@ pub(super) fn exercise(host: &Host, c: &Control) {
                 loaded = retried;
             }
         }
-        if loaded.active != Some(Site::Telegram) {
-            c.choose(Site::Telegram, false).unwrap();
-            loaded = wait(c, 10, |r| r.active == Some(Site::Telegram));
+        if loaded.active != Some(last) {
+            c.choose(last, false).unwrap();
+            loaded = wait(c, 10, |r| r.active == Some(last));
         }
     }
     println!(
         "PERF phases={:?} size={} scale={}",
-        loaded.phases,
+        &loaded.phases[..count],
         loaded.width,
         host.scale_factor().unwrap()
     );
     std::io::stdout().flush().unwrap();
-    if let Err(err) = validate_loaded(&loaded.phases) {
+    if let Err(err) = validate_loaded(&loaded.phases[..count]) {
         panic!("{err}");
     }
     thread::sleep(Duration::from_secs(3));
-    // Timestamp from a local React click until the matching Rust-confirmed selection
-    // is committed to the DOM. The driver's sleep and inspection are outside the interval.
+    // aria-pressed is optimistic; switch_present below includes native confirmation.
+    rail.eval(format!("window.benchmarkSiteCount = {count}"))
+        .unwrap();
     let marker = query(
         &rail,
         r#"(() => {
-      const buttons = Array.from(document.querySelectorAll('button.site-button:not(.mail)'));
-      if (buttons.length !== 4 || buttons[3].ariaPressed !== 'true') return false;
+      const buttons = Array.from(document.querySelectorAll('button.site-button:not(.mail)')).slice(0, window.benchmarkSiteCount);
+      if (buttons.length !== window.benchmarkSiteCount || buttons.at(-1).ariaPressed !== 'true') return false;
       window.measureOne = i => {
-        const button = buttons[i % 4];
+        const button = buttons[i % buttons.length];
         if (button.ariaPressed === 'true') throw Error('duplicate selection');
         window.result = null;
         const watch = new MutationObserver(() => {
@@ -230,7 +284,7 @@ pub(super) fn exercise(host: &Host, c: &Control) {
                 let (tx, rx) = mpsc::channel();
                 c.send(crate::Event::Inspect(tx)).unwrap();
                 let report = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-                if report.active == Some(Site::ALL[i % 4]) {
+                if report.active == Some(sites[i % count]) {
                     break report;
                 }
                 assert!(
@@ -241,16 +295,26 @@ pub(super) fn exercise(host: &Host, c: &Control) {
             }
         };
         assert_eq!(state.ids, loaded.ids);
-        assert!(!state.low_memory[i % 4]);
+        assert!(!state.low_memory[i % count]);
         (elapsed, start.elapsed().as_secs_f64() * 1000.0)
     };
     let mut values: Vec<f64> = Vec::with_capacity(200);
     let mut present: Vec<f64> = Vec::with_capacity(200);
+    *NATIVE.lock().unwrap() = Some(Vec::with_capacity(200));
     for i in 0..200 {
         let (input, shown) = measure(i);
         values.push(input);
         present.push(shown);
     }
+    let mut native = NATIVE.lock().unwrap().take().unwrap();
+    assert_eq!(native.len(), 200);
+    native.sort_unstable();
+    println!(
+        "PERF native_us median={} p95={} max={}",
+        ((native[99] + native[100]) / 2).as_micros(),
+        native[189].as_micros(),
+        native[199].as_micros()
+    );
     values.sort_by(f64::total_cmp);
     println!(
         "PERF n={} median_ms={:.2} p95_ms={:.2} max_ms={:.2} over_200={}",
@@ -278,20 +342,21 @@ pub(super) fn exercise(host: &Host, c: &Control) {
     let mut done = String::new();
     std::io::stdin().read_line(&mut done).unwrap();
     assert_eq!(done.trim(), "done");
-    let final_state = wait(c, 5, |r| r.active == Some(Site::Telegram));
+    let final_state = wait(c, 5, |r| r.active == Some(last));
     println!(
         "PERF final={:?} low_memory={:?}",
-        final_state.phases, final_state.low_memory
+        &final_state.phases[..count],
+        &final_state.low_memory[..count]
     );
     std::io::stdout().flush().unwrap();
-    if let Err(err) = validate_loaded(&final_state.phases) {
+    if let Err(err) = validate_loaded(&final_state.phases[..count]) {
         panic!("{err}");
     }
-    assert!(!final_state.low_memory[Site::Telegram as usize]);
-    let recovery: Vec<f64> = (0..4).map(|i| measure(i).0).collect();
+    assert!(!final_state.low_memory[last as usize]);
+    let recovery: Vec<f64> = (0..count).map(|i| measure(i).0).collect();
     println!("PERF resume_ms={recovery:.2?}");
     std::io::stdout().flush().unwrap();
-    if let Err(err) = validate_latencies(&recovery, 4, "resume") {
+    if let Err(err) = validate_latencies(&recovery, count, "resume") {
         panic!("{err}");
     }
     if std::env::var_os("SOCIALDECK_MEASURE_RELEASE").is_some() {
@@ -306,7 +371,7 @@ pub(super) fn exercise(host: &Host, c: &Control) {
             "document.querySelector('.memory-settings input')?.checked",
         );
         click_selector(&rail, "back", "button.settings-back");
-        let active = Site::Telegram as usize;
+        let active = last as usize;
         let before = wait(c, 10, |r| r.panel == crate::model::Panel::Rail);
         assert_eq!(before.ids, loaded.ids);
         println!("PERF waiting_for_release");
@@ -316,7 +381,7 @@ pub(super) fn exercise(host: &Host, c: &Control) {
         let after = wait(c, 20, |r| r.ids.iter().flatten().count() == 1);
         assert_eq!(after.ids[active], loaded.ids[active]);
         assert_eq!(after.phases[active], Some(Phase::Ready));
-        println!("PERF released=3");
+        println!("PERF released={}", count - 1);
         std::io::stdout().flush().unwrap();
         let mut sampled = String::new();
         std::io::stdin().read_line(&mut sampled).unwrap();
@@ -326,9 +391,9 @@ pub(super) fn exercise(host: &Host, c: &Control) {
             r.active == Some(Site::Whatsapp) && r.phases[0] == Some(Phase::Ready)
         });
         assert_ne!(reopened.ids[0], loaded.ids[0]);
-        c.choose(Site::Telegram, false).unwrap();
+        c.choose(last, false).unwrap();
         assert_eq!(
-            wait(c, 8, |r| r.active == Some(Site::Telegram)).ids[active],
+            wait(c, 8, |r| r.active == Some(last)).ids[active],
             loaded.ids[active]
         );
         println!("PERF reopened=whatsapp");
@@ -342,6 +407,8 @@ mod tests {
     #[test]
     fn rejects_incomplete_or_failed_navigation() {
         assert!(validate_loaded(&[Some(Phase::Ready); 4]).is_ok());
+        assert!(validate_loaded(&[Some(Phase::Ready); Site::COUNT]).is_ok());
+        assert!(validate_loaded(&[Some(Phase::Ready); 3]).is_err());
         for bad in [
             None,
             Some(Phase::Failed),

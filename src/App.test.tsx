@@ -353,3 +353,55 @@ it('maps rail markers to the latest pane order, not platform order, and clears t
   fireEvent.click(screen.getByRole('button', { name: '只保留当前栏' }));
   await waitFor(() => expect(container.querySelector('.pane-mark')).toBeNull());
 });
+
+it.each(['workspace', 'gmail-primary'] as const)('places Muse below mail and preserves Ctrl+5 in %s', async (mode) => {
+  const bridge = new FakeBridge();
+  bridge.snapshot.mail_entry_mode = mode;
+  const { container } = render(<App bridge={bridge} systemLocale="zh-CN" />);
+  const mail = await screen.findByRole('button', { name: mode === 'workspace' ? '邮箱' : 'Gmail' });
+  await waitFor(() => expect(mail).toBeEnabled());
+  const muse = screen.getByRole('button', { name: 'Muse' });
+  expect(mail.nextElementSibling).toBe(muse);
+  expect(muse).toHaveAttribute('aria-keyshortcuts', 'Control+6');
+  const capsule = () => container.querySelector<HTMLElement>('.rail-capsule')?.style.getPropertyValue('--selection-index');
+  fireEvent.click(muse);
+  await waitFor(() => expect(bridge.snapshot.active).toBe('muse'));
+  expect(muse).toHaveAttribute('aria-pressed', 'true');
+  expect(capsule()).toBe('5');
+  fireEvent.keyDown(window, { key: '5', ctrlKey: true });
+  await waitFor(() => expect(mail).toHaveAttribute('aria-pressed', 'true'));
+  expect(capsule()).toBe('4');
+  fireEvent.keyDown(window, { key: '6', ctrlKey: true });
+  await waitFor(() => expect(muse).toHaveAttribute('aria-pressed', 'true'));
+  expect(bridge.calls.filter(call => call === 'select_site:muse')).toHaveLength(2);
+  expect(bridge.snapshot.panel).toBe('rail');
+});
+
+it('restores the real selection when a cold Muse view fails to display', async () => {
+  const bridge = new FakeBridge();
+  bridge.selectSite = async site => bridge.push({ target: site, phase: 'creating' });
+  render(<App bridge={bridge} />);
+  const active = await screen.findByRole('button', { name: 'WhatsApp' });
+  await waitFor(() => expect(active).toHaveAttribute('aria-pressed', 'true'));
+  const muse = screen.getByRole('button', { name: 'Muse' });
+  fireEvent.click(muse);
+  expect(muse).toHaveAttribute('aria-pressed', 'true');
+  act(() => bridge.push({ target: 'muse', phase: 'display' }));
+  expect(active).toHaveAttribute('aria-pressed', 'true');
+  expect(muse).toHaveAttribute('aria-pressed', 'false');
+  expect(within(screen.getByRole('complementary')).getByRole('button', {name: /重试/})).toBeEnabled();
+});
+
+it('keeps Gmail visible when switching to other mail fails and exposes navigation shortcuts', async () => {
+  const bridge = new FakeBridge();
+  bridge.snapshot.mail_entry_mode = 'gmail-primary';
+  render(<App bridge={bridge} systemLocale="zh-CN" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Gmail' }));
+  const other = await screen.findByRole('button', { name: '其他邮箱' });
+  expect(screen.getByRole('button', { name: '后退 · Gmail' })).toHaveAttribute('aria-keyshortcuts', 'Alt+ArrowLeft');
+  bridge.fail.mailWorkspace = true;
+  await act(async () => fireEvent.click(other));
+  expect(other).toBeEnabled();
+  expect(screen.getByRole('region', { name: 'Gmail' })).toBeInTheDocument();
+  expect(screen.queryByRole('main', { name: '邮箱工作台' })).toBeNull();
+});

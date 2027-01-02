@@ -228,6 +228,8 @@ export interface MailWorkspacePageProps {
   bridge: AppBridge;
   workspaceId: WorkspaceId;
   ui: ResolvedUi;
+  returning?: boolean;
+  backLabel?: string;
   initialAccountId?: string | null;
   initialRemoteId?: RemoteMessageId | null;
   onClose: () => void;
@@ -237,6 +239,8 @@ export function MailWorkspacePage({
   bridge,
   workspaceId,
   ui,
+  returning,
+  backLabel,
   initialAccountId,
   initialRemoteId,
   onClose,
@@ -666,10 +670,10 @@ export function MailWorkspacePage({
   })?.name;
 
   return (
-    <main className="mail-workspace" aria-label={c.title}>
+    <main className="mail-workspace" aria-label={c.title} inert={returning} aria-busy={returning}>
       <header className="mail-ws-topbar">
         <button type="button" className="mail-ws-btn" onClick={onClose}>
-          {c.back}
+          {backLabel ?? c.back}
         </button>
         <div className="mail-ws-accounts" role="group" aria-label={c.title}>
           {accounts.map((acc) => {
@@ -1035,7 +1039,7 @@ export function MailWorkspacePage({
                     className="mail-ws-banner"
                     role="dialog"
                     onKeyDown={(event) => {
-                      event.key === 'Escape' && (event.preventDefault(), setConfirmAction(null));
+                      event.key === 'Escape' && !event.nativeEvent.isComposing && (event.preventDefault(), setConfirmAction(null));
                     }}
                     aria-label={
                       confirmAction.action === 'deleteMessages'

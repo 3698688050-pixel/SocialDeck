@@ -1,4 +1,9 @@
-export type SiteId = 'whatsapp' | 'x' | 'instagram' | 'telegram';
+export const SOCIAL_ORDER = ['whatsapp', 'x', 'instagram', 'telegram'] as const;
+export type SocialSite = typeof SOCIAL_ORDER[number];
+export const RAIL_ORDER = [...SOCIAL_ORDER, 'mail', 'muse'] as const;
+export type SiteId = Exclude<typeof RAIL_ORDER[number], 'mail'>;
+// Workspace language slots exclude the mail panel; shortcuts include it.
+export const SITE_ORDER: readonly SiteId[] = RAIL_ORDER.filter(id => id !== 'mail');
 
 export type Phase =
   | 'creating'
@@ -109,24 +114,10 @@ export interface SnippetState {
   snippets: Snippet[];
 }
 
-export const SITE_ORDER: readonly SiteId[] = ['whatsapp', 'x', 'instagram', 'telegram'];
-
 export const SITE_NAMES: Record<SiteId, string> = {
   whatsapp: 'WhatsApp',
   x: 'X',
   instagram: 'Instagram',
   telegram: 'Telegram',
-};
-
-export const PHASE_LABELS: Record<Phase, string> = {
-  creating: '正在创建',
-  loading: '加载中',
-  partial: '资源加载较慢',
-  ready: '已加载',
-  failed: '加载失败',
-  crashed: '页面已停止',
-  unresponsive: '页面无响应',
-  timeout: '加载超时',
-  storage: '目录不可用',
-  display: '显示失败',
+  muse: 'Muse',
 };

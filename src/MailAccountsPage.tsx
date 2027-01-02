@@ -778,7 +778,7 @@ export function MailAccountsPage({ bridge, workspaceId, ui, onClose, standardOnl
           role="dialog"
           aria-label={c.confirmDeleteTitle}
           onKeyDown={(event) => {
-            event.key === 'Escape' && !busy && (event.preventDefault(), setPendingDelete(null));
+            event.key === 'Escape' && !event.nativeEvent.isComposing && !busy && (event.preventDefault(), setPendingDelete(null));
           }}
         >
           <h3>{c.confirmDeleteTitle}</h3>

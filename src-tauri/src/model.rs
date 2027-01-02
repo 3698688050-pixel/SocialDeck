@@ -9,12 +9,22 @@ pub enum Site {
     X,
     Instagram,
     Telegram,
+    Muse,
 }
 
 impl Site {
-    pub const ALL: [Site; 4] = [Site::Whatsapp, Site::X, Site::Instagram, Site::Telegram];
+    // The notification schema and existing profile indices use this stable prefix.
+    pub const SOCIAL: [Site; 4] = [Site::Whatsapp, Site::X, Site::Instagram, Site::Telegram];
+    pub const ALL: [Site; 5] = [
+        Self::Whatsapp,
+        Self::X,
+        Self::Instagram,
+        Self::Telegram,
+        Self::Muse,
+    ];
+    pub const COUNT: usize = Self::ALL.len();
     pub fn label(self) -> &'static str {
-        ["whatsapp", "x", "instagram", "telegram"][self as usize]
+        ["whatsapp", "x", "instagram", "telegram", "muse"][self as usize]
     }
     pub fn host(self) -> &'static str {
         [
@@ -22,6 +32,7 @@ impl Site {
             "x.com",
             "www.instagram.com",
             "web.telegram.org",
+            "muse.ai",
         ][self as usize]
     }
     pub fn home(self) -> Url {
@@ -37,11 +48,82 @@ impl Site {
                         .strip_prefix(test.path())
                         .is_some_and(|rest| rest.starts_with('/')));
         }
+        Self::secure_origin(url)
+            && (url.host_str() == Some(self.host()) || self.allows_sign_in(url))
+    }
+    fn secure_origin(url: &Url) -> bool {
         url.scheme() == "https"
             && url.port_or_known_default() == Some(443)
-            && url.host_str() == Some(self.host())
             && url.username().is_empty()
             && url.password().is_none()
+    }
+    // Google is a popup-only origin. Never grant it main-view or notification access.
+    pub fn google_login(self, url: &Url) -> bool {
+        #[cfg(feature = "smoke")]
+        if let Some(test) = crate::smoke::local_url(self) {
+            return self == Self::Muse && test.join("/muse/google").as_ref() == Ok(url);
+        }
+        self == Self::Muse
+            && Self::secure_origin(url)
+            && url.host_str() == Some("accounts.google.com")
+    }
+    pub fn muse_origin(self, url: &Url) -> bool {
+        #[cfg(feature = "smoke")]
+        if crate::smoke::local_url(self).is_some() {
+            return self == Self::Muse && self.allows(url) && !self.google_login(url);
+        }
+        self == Self::Muse
+            && Self::secure_origin(url)
+            && matches!(url.host_str(), Some("muse.ai" | "auth.muse.ai"))
+    }
+    // A link shim is not an authentication origin. Inspect exactly one decoded
+    // destination and still validate every subsequent WebView navigation.
+    pub fn meta_link_target(self, url: &Url) -> Option<Url> {
+        if self != Self::Muse {
+            return None;
+        }
+        let relay =
+            Self::secure_origin(url) && url.host_str() == Some("l.meta.ai") && url.path() == "/";
+        #[cfg(feature = "smoke")]
+        let relay = crate::smoke::local_url(self).map_or(relay, |test| {
+            url.origin() == test.origin() && url.path() == "/muse/relay"
+        });
+        if !relay {
+            return None;
+        }
+        let mut targets = url.query_pairs().filter(|(key, _)| key == "u");
+        let (_, value) = targets.next()?;
+        if targets.next().is_some() {
+            return None;
+        }
+        Url::parse(&value).ok()
+    }
+    pub fn google_entry(self, url: &Url) -> bool {
+        self.google_login(url)
+            || self
+                .meta_link_target(url)
+                .is_some_and(|target| self.google_login(&target))
+    }
+    pub fn allows_auth_window(self, url: &Url) -> bool {
+        if self.google_entry(url) {
+            return true;
+        }
+        #[cfg(feature = "smoke")]
+        if let Some(test) = crate::smoke::local_url(self) {
+            return self == Self::Muse && test.join("/muse/login").as_ref() == Ok(url);
+        }
+        self.allows(url) && self.is_auth_host(url)
+    }
+    fn is_auth_host(self, url: &Url) -> bool {
+        self == Self::Muse && matches!(url.host_str(), Some("auth.muse.ai" | "auth.meta.com"))
+    }
+    fn allows_sign_in(self, url: &Url) -> bool {
+        match (self, url.host_str()) {
+            (Self::Muse, Some("www.facebook.com" | "www.instagram.com")) => {
+                matches!(url.path(), "/aymh/redirect-cycle" | "/aymh/redirect-cycle/")
+            }
+            _ => self.is_auth_host(url),
+        }
     }
     fn from_saved(value: &str) -> Self {
         Self::ALL
@@ -151,9 +233,109 @@ mod tests {
         ));
     }
     #[test]
+    fn muse_auth_is_limited_to_the_exact_login_origin() {
+        for raw in [
+            "https://auth.muse.ai/",
+            "https://auth.meta.com/login/",
+            "https://auth.meta.com/aymh/redirect-cycle/",
+        ] {
+            let login = Url::parse(raw).unwrap();
+            assert!(Site::Muse.allows(&login));
+            assert!(Site::Muse.allows_auth_window(&login));
+            assert!(Site::SOCIAL
+                .iter()
+                .all(|s| !s.allows(&login) && !s.allows_auth_window(&login)));
+        }
+        assert!(!Site::Muse.allows_auth_window(&Site::Muse.home()));
+        for host in ["www.facebook.com", "www.instagram.com"] {
+            let url = Url::parse(&format!("https://{host}/aymh/redirect-cycle/")).unwrap();
+            assert!(Site::Muse.allows(&url));
+            assert!(!Site::Muse.allows_auth_window(&url));
+            assert!(!Site::Muse.allows(&url.join("/").unwrap()));
+            assert!(!Site::Muse.allows(&url.join("other").unwrap()));
+        }
+        for other in [
+            "http://auth.meta.com/",
+            "https://auth.meta.com.invalid/",
+            "https://other.meta.com/",
+            "https://auth.meta.com:8443/",
+            "https://user@auth.meta.com/",
+            "http://auth.muse.ai/",
+            "https://auth.muse.ai.invalid/",
+            "https://other.muse.ai/",
+            "https://auth.muse.ai:8443/",
+            "https://user@auth.muse.ai/",
+        ] {
+            let url = Url::parse(other).unwrap();
+            assert!(!Site::Muse.allows(&url));
+            assert!(!Site::Muse.allows_auth_window(&url));
+        }
+    }
+    #[test]
+    fn muse_link_shim_is_only_for_google_login() {
+        let relay = Url::parse("https://l.meta.ai/?u=https%3A%2F%2Faccounts.google.com%2Fo%2Foauth2%2Fv2%2Fauth%3Fscope%3Demail%26state%3Dtest&h=test").unwrap();
+        assert!(Site::Muse.allows_auth_window(&relay));
+        assert!(!Site::Muse.allows(&relay));
+        assert!(!Site::Muse.google_login(&relay));
+        assert!(Site::SOCIAL.iter().all(|s| !s.allows_auth_window(&relay)));
+        for raw in [
+            "https://l.meta.ai/",
+            "http://l.meta.ai/?u=https://accounts.google.com/",
+            "https://l.meta.ai.invalid/?u=https://accounts.google.com/",
+            "https://l.meta.ai:8443/?u=https://accounts.google.com/",
+            "https://l.meta.ai/other?u=https://accounts.google.com/",
+            "https://l.meta.ai/?u=https://accounts.google.com/&u=https://example.org/",
+            "https://l.meta.ai/?u=https://example.org/&%75=https://accounts.google.com/",
+            "https://l.meta.ai/?u=https://accounts.google.com.invalid/",
+            "https://l.meta.ai/?u=https://accounts.google.com@example.org/",
+            "https://l.meta.ai/?u=http://accounts.google.com/",
+            "https://l.meta.ai/?u=https://mail.google.com/",
+            "https://l.meta.ai/?u=javascript:void(0)",
+        ] {
+            assert!(
+                !Site::Muse.allows_auth_window(&Url::parse(raw).unwrap()),
+                "{raw}"
+            );
+        }
+    }
+    #[test]
+    fn google_is_a_muse_popup_only_not_a_main_view_origin() {
+        for raw in [
+            "https://accounts.google.com/o/oauth2/v2/auth?scope=email",
+            "https://accounts.google.com:443/signin/v2/identifier",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert!(Site::Muse.allows_auth_window(&url));
+            assert!(!Site::Muse.allows(&url));
+            assert!(Site::SOCIAL.iter().all(|s| !s.allows_auth_window(&url)));
+        }
+        for raw in [
+            "http://accounts.google.com/",
+            "https://accounts.google.com.invalid/",
+            "https://accounts.google.com@invalid.example/",
+            "https://user@accounts.google.com/",
+            "https://accounts.google.com:8443/",
+            "https://drive.google.com/",
+            "https://mail.google.com/",
+            "https://google.com/",
+            "about:blank#other",
+            "data:text/html,test",
+            "javascript:void(0)",
+        ] {
+            assert!(
+                !Site::Muse.allows_auth_window(&Url::parse(raw).unwrap()),
+                "{raw}"
+            );
+        }
+    }
+    #[test]
     fn fixed_profiles_and_selection() {
-        for s in Site::ALL {
-            assert_eq!(Site::from_saved(s.label()), s);
+        assert_eq!(Site::Muse.home().as_str(), "https://muse.ai/");
+        assert!(Site::ALL.starts_with(&Site::SOCIAL));
+        for (index, site) in Site::ALL.into_iter().enumerate() {
+            assert_eq!(site as usize, index);
+            assert_eq!(serde_json::to_value(site).unwrap(), site.label());
+            assert_eq!(Site::from_saved(site.label()), site);
         }
         for bad in ["", "../x", "not-a-site"] {
             assert_eq!(Site::from_saved(bad), Site::Whatsapp);

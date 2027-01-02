@@ -81,11 +81,16 @@ pub fn target(view: &View, low: bool) -> bool {
     rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
 }
 
+pub fn suspension_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("SOCIALDECK_SUSPEND_HIDDEN").as_deref() == Ok("1"))
+}
+
 /// Freeze a hidden renderer after the LOW-memory target has settled. DOM and
 /// scroll state are retained. Skipped unless explicitly enabled so existing
 /// background-site behavior remains unchanged by default.
 pub fn suspend_hidden(view: &View) -> bool {
-    if std::env::var("SOCIALDECK_SUSPEND_HIDDEN").as_deref() != Ok("1") {
+    if !suspension_enabled() {
         return false;
     }
     let (tx, rx) = mpsc::channel();
@@ -106,7 +111,9 @@ pub fn suspend_hidden(view: &View) -> bool {
                             if !success || hr.is_err() {
                                 // Surface why the freeze was refused (diagnostics only;
                                 // fixed text, never page content or URLs).
-                                eprintln!("SOCIALDECK_TRY_SUSPEND failed success={success} hr={hr:?}");
+                                eprintln!(
+                                    "SOCIALDECK_TRY_SUSPEND failed success={success} hr={hr:?}"
+                                );
                             }
                             let _ = send.send(hr.is_ok() && success);
                             Ok(())
@@ -127,7 +134,7 @@ pub fn suspend_hidden(view: &View) -> bool {
 }
 
 pub fn resume(view: &View) -> bool {
-    if std::env::var("SOCIALDECK_SUSPEND_HIDDEN").as_deref() != Ok("1") {
+    if !suspension_enabled() {
         return false;
     }
     view.with_webview(|native| {
@@ -173,9 +180,9 @@ enum Trim {
 
 fn trim_environment(view: &View, scope: Trim) {
     // A shared environment's GetProcessInfos lists every webview's processes, so
-    // a per-view trim would zero other tabs' working sets. Skip it in shared mode;
-    // MemoryUsageTargetLevel + TrySuspend still apply per controller.
-    if crate::shared_env::enabled() {
+    // never trim another tab's renderer. The shell has its own environment and
+    // the startup service pass already excludes all renderers and GPU processes.
+    if crate::shared_env::enabled() && scope == Trim::Hidden {
         return;
     }
     let (tx, rx) = mpsc::channel();

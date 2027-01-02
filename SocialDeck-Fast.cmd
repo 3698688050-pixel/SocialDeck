@@ -7,7 +7,7 @@ if not exist "%APP%" (
   pause
   exit /b 1
 )
-rem 暂不开启 SOCIALDECK_ENV_MODE=shared（待修复 COM 初始化后再启用）
+rem 保留原有账号目录；共享进程启动器使用另一套命名配置。
 set "SOCIALDECK_JS_OPTIMIZE_SIZE=0"
 set "SOCIALDECK_GLASS_TRANSITION=liquid-glass"
 set "SOCIALDECK_TRAY=1"

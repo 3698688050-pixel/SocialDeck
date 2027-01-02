@@ -194,6 +194,37 @@ fn external_link_url(raw: &str) -> Option<tauri::Url> {
     .then_some(url)
 }
 
+// The view manager owns native state. Never block a Tauri async worker on its replies.
+impl Control {
+    async fn request<T: Send + 'static>(
+        &self,
+        event: impl FnOnce(Sender<Result<T, &'static str>>) -> Event,
+    ) -> Result<T, &'static str> {
+        let (reply, answer) = mpsc::channel();
+        self.send(event(reply))?;
+        tauri::async_runtime::spawn_blocking(move || answer.recv().unwrap_or(Err("closed")))
+            .await
+            .map_err(|_| "closed")?
+    }
+
+    async fn panel(
+        &self,
+        event: fn(Sender<Result<(), &'static str>>) -> Event,
+        timeout: &'static str,
+    ) -> Result<(), &'static str> {
+        let (reply, answer) = mpsc::channel();
+        self.send(event(reply))?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        tauri::async_runtime::spawn_blocking(move || {
+            answer
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .map_err(|_| timeout)?
+        })
+        .await
+        .map_err(|_| "closed")?
+    }
+}
+
 #[tauri::command]
 async fn deck_action(
     webview: View,
@@ -203,11 +234,9 @@ async fn deck_action(
     action: deck::Action,
 ) -> Result<(), &'static str> {
     authorize(&webview)?;
-    let (reply, answer) = mpsc::channel();
-    control.send(Event::Deck(workspace, active, action, reply))?;
-    tauri::async_runtime::spawn_blocking(move || answer.recv().unwrap_or(Err("closed")))
+    control
+        .request(|reply| Event::Deck(workspace, active, action, reply))
         .await
-        .map_err(|_| "closed")?
 }
 #[tauri::command]
 async fn snippets_action(
@@ -217,11 +246,9 @@ async fn snippets_action(
     action: snippets::Action,
 ) -> Result<snippets::State, &'static str> {
     authorize(&webview)?;
-    let (reply, answer) = mpsc::channel();
-    control.send(Event::Snippets(workspace, action, reply))?;
-    tauri::async_runtime::spawn_blocking(move || answer.recv().unwrap_or(Err("closed")))
+    control
+        .request(|reply| Event::Snippets(workspace, action, reply))
         .await
-        .map_err(|_| "closed")?
 }
 
 #[tauri::command]
@@ -237,11 +264,9 @@ async fn mail_accounts_action(
     action: mail_accounts::Action,
 ) -> Result<mail_accounts::State, &'static str> {
     authorize(&webview)?;
-    let (reply, answer) = mpsc::channel();
-    control.send(Event::MailAccounts(workspace, Box::new(action), reply))?;
-    tauri::async_runtime::spawn_blocking(move || answer.recv().unwrap_or(Err("closed")))
+    control
+        .request(|reply| Event::MailAccounts(workspace, Box::new(action), reply))
         .await
-        .map_err(|_| "closed")?
 }
 #[tauri::command]
 async fn notification_action(
@@ -251,11 +276,9 @@ async fn notification_action(
     action: notifications::Action,
 ) -> Result<notifications::Status, &'static str> {
     authorize(&webview)?;
-    let (reply, answer) = mpsc::channel();
-    control.send(Event::Notifications(workspace, action, reply))?;
-    tauri::async_runtime::spawn_blocking(move || answer.recv().unwrap_or(Err("closed")))
+    control
+        .request(|reply| Event::Notifications(workspace, action, reply))
         .await
-        .map_err(|_| "closed")?
 }
 #[tauri::command]
 async fn connect(
@@ -296,47 +319,40 @@ async fn mail_workspace_action(
     action: mail_workspace::Action,
 ) -> Result<mail_workspace::Response, &'static str> {
     authorize(&webview)?;
-    let (reply, answer) = mpsc::channel();
-    control.send(Event::MailWorkspace(workspace, Box::new(action), reply))?;
-    tauri::async_runtime::spawn_blocking(move || answer.recv().unwrap_or(Err("closed")))
+    control
+        .request(|reply| Event::MailWorkspace(workspace, Box::new(action), reply))
         .await
-        .map_err(|_| "closed")?
 }
 #[tauri::command]
 async fn open_settings(webview: View, control: State<'_, Control>) -> Result<(), &'static str> {
     authorize(&webview)?;
-    let (reply, answer) = mpsc::channel();
-    control.send(Event::OpenSettings(reply))?;
-    answer
-        .recv_timeout(Duration::from_secs(4))
-        .map_err(|_| "settings_timeout")?
+    control.panel(Event::OpenSettings, "settings_timeout").await
 }
 #[tauri::command]
 async fn close_settings(webview: View, control: State<'_, Control>) -> Result<(), &'static str> {
     authorize(&webview)?;
-    let (reply, answer) = mpsc::channel();
-    control.send(Event::CloseSettings(reply))?;
-    answer
-        .recv_timeout(Duration::from_secs(4))
-        .map_err(|_| "settings_timeout")?
+    control
+        .panel(Event::CloseSettings, "settings_timeout")
+        .await
 }
 #[tauri::command]
-async fn open_mail(webview: View, control: State<'_, Control>) -> Result<(), &'static str> {
+async fn open_mail(
+    webview: View,
+    control: State<'_, Control>,
+    wait_for_view: Option<bool>,
+) -> Result<(), &'static str> {
     authorize(&webview)?;
-    let (reply, answer) = mpsc::channel();
-    control.send(Event::OpenMail(reply))?;
-    answer
-        .recv_timeout(Duration::from_secs(4))
-        .map_err(|_| "mail_timeout")?
+    // Switching within the Mail panel produces no panel change in the snapshot.
+    // Wait for the manager's actual result, not a timeout that leaves it running.
+    if wait_for_view == Some(true) {
+        return control.request(Event::OpenMail).await;
+    }
+    control.panel(Event::OpenMail, "mail_timeout").await
 }
 #[tauri::command]
 async fn close_mail(webview: View, control: State<'_, Control>) -> Result<(), &'static str> {
     authorize(&webview)?;
-    let (reply, answer) = mpsc::channel();
-    control.send(Event::CloseMail(reply))?;
-    answer
-        .recv_timeout(Duration::from_secs(4))
-        .map_err(|_| "mail_timeout")?
+    control.panel(Event::CloseMail, "mail_timeout").await
 }
 #[tauri::command]
 async fn open_external_link(
@@ -471,9 +487,7 @@ pub fn run() {
                 let shared = storage::verified_dir(&root, &["shared-env"]).unwrap_or_else(|_| {
                     startup_error("共享 WebView2 数据目录存在冲突、联接或不可写。已停止加载。")
                 });
-                if shared_env::init(&shared.path, shared.id).is_err() {
-                    startup_error("共享 WebView2 环境初始化失败。请去掉 SOCIALDECK_ENV_MODE 后重试。");
-                }
+                shared_env::init(shared);
             }
             let index = workspace::Index::open(&root, legacy).or_else(|error| {
                 if error.kind() == std::io::ErrorKind::InvalidData {
@@ -611,7 +625,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
         assert_eq!(
             ctl.pending.choice.lock().unwrap().take().unwrap().site,
-            Site::Telegram
+            Site::Muse
         );
         ctl.quit();
         ctl.quit();

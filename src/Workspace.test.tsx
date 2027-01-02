@@ -14,7 +14,7 @@ const workSpace = (overrides: Partial<Workspace> = {}): Workspace => ({
   right: 'instagram',
   focus: 'left',
   ratioPercent: 50,
-  overrides: [null, null, null, null],
+  overrides: [null, null, null, null, null],
   ...overrides,
 });
 
@@ -191,7 +191,7 @@ describe('侧栏空间入口与工作空间管理', () => {
 
   it('rejects rename, archive and restore without removing data, then retries cleanly', async () => {
     const bridge = new FakeBridge();
-    bridge.index.spaces.push(workSpace({ overrides: [null, 'en', null, null] }));
+    bridge.index.spaces.push(workSpace({ overrides: [null, 'en', null, null, null] }));
     const { main } = await openManager(bridge);
 
     fireEvent.click(within(main).getByRole('button', { name: '切换到「工作」' }));

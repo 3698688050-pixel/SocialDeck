@@ -75,4 +75,25 @@ pub(super) fn exercise(host: &Host, c: &Control) {
         assert_eq!(perf::query(&social, media), social_dark);
         println!("PASS Gmail {theme}: matches shell, editor retained, other site unchanged");
     }
+    ui03::click_selector(
+        &rail,
+        "other mail",
+        ".deck-layout .deck-pill-btn:not(.primary)",
+    );
+    ui03::wait_until(
+        &rail,
+        10,
+        "other mail ready",
+        "document.querySelector('.mail-ws-topbar button')?.textContent.includes('Gmail')",
+    );
+    wait(c, 10, |r| r.embedded_webmail.is_none());
+    ui03::click_selector(&rail, "return to Gmail", ".mail-ws-topbar button");
+    wait(c, 15, |r| r.panel == Panel::Mail && r.mail_ready.is_some());
+    ui03::wait_until(
+        &rail,
+        10,
+        "Gmail toolbar restored",
+        "!!document.querySelector('.gmail-title') && !document.querySelector('.mail-workspace')",
+    );
+    println!("PASS Gmail -> other accounts -> Gmail through real IPC");
 }

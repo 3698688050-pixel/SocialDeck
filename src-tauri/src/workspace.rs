@@ -58,8 +58,9 @@ pub struct Workspace {
     pub ratio_percent: u8,
     #[serde(default)]
     pub auto_release: bool,
-    pub overrides: [Option<WebLanguage>; 4],
+    pub overrides: [Option<WebLanguage>; Site::COUNT],
 }
+
 impl Workspace {
     fn new(id: WorkspaceId, name: String, last_site: Site) -> Self {
         let right = if last_site == Site::Instagram {
@@ -78,7 +79,7 @@ impl Workspace {
             focus: Pane::Left,
             ratio_percent: 50,
             auto_release: false,
-            overrides: [None; 4],
+            overrides: [None; Site::COUNT],
         }
     }
 }
@@ -235,7 +236,28 @@ impl Index {
                 "newer workspace index",
             ));
         }
-        let index: Self = serde_json::from_slice(data).map_err(|_| invalid())?;
+        let mut stored: serde_json::Value = serde_json::from_slice(data).map_err(|_| invalid())?;
+        for space in stored
+            .get_mut("spaces")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or_else(invalid)?
+        {
+            let fields = space.as_object_mut().ok_or_else(invalid)?;
+            let muse = fields.remove("muse").unwrap_or_default();
+            let overrides = fields
+                .get_mut("overrides")
+                .and_then(serde_json::Value::as_array_mut)
+                .ok_or_else(invalid)?;
+            if overrides.len() == Site::SOCIAL.len() {
+                overrides.push(muse["language"].clone());
+            }
+            for key in ["lastSite", "left", "right"] {
+                if muse[key] == true {
+                    fields.insert(key.into(), Site::Muse.label().into());
+                }
+            }
+        }
+        let index: Self = serde_json::from_value(stored).map_err(|_| invalid())?;
         index.validate()?;
         Ok(index)
     }
@@ -261,9 +283,36 @@ impl Index {
     }
     fn write(&self, root: &Path) -> io::Result<()> {
         self.validate()?;
+        // Keep the v1.7.3 fields readable on downgrade. Older clients ignore the
+        // optional Muse metadata and show a distinct supported site in its place.
+        let mut stored = serde_json::to_value(self).map_err(io::Error::other)?;
+        for (space, row) in self
+            .spaces
+            .iter()
+            .zip(stored["spaces"].as_array_mut().ok_or_else(invalid)?)
+        {
+            let fallback = Site::SOCIAL
+                .into_iter()
+                .find(|site| *site != space.left && *site != space.right)
+                .ok_or_else(invalid)?;
+            for key in ["lastSite", "left", "right"] {
+                if row[key] == Site::Muse.label() {
+                    row["muse"][key] = true.into();
+                    row[key] = fallback.label().into();
+                }
+            }
+            row["overrides"]
+                .as_array_mut()
+                .ok_or_else(invalid)?
+                .truncate(Site::SOCIAL.len());
+            if let Some(language) = space.overrides[Site::Muse as usize] {
+                row["muse"]["language"] =
+                    serde_json::to_value(language).map_err(io::Error::other)?;
+            }
+        }
         storage::replace(
             &root.join(INDEX),
-            &serde_json::to_vec_pretty(self).map_err(io::Error::other)?,
+            &serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?,
         )
     }
     pub fn save(&self, root: &Path) -> io::Result<()> {
@@ -312,6 +361,46 @@ mod tests {
         fs::create_dir(&p).unwrap();
         p
     }
+    #[test]
+    fn muse_round_trips_without_breaking_v1_workspace_fields() {
+        let root = temp();
+        let mut index = Index::open(&root, true).unwrap();
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(INDEX)).unwrap()).unwrap();
+        stored["spaces"][0]["overrides"] = serde_json::json!([null, "en", null, "zhHant"]);
+        let decode = |data: &serde_json::Value| Index::decode(&serde_json::to_vec(data).unwrap());
+        let legacy = decode(&stored).unwrap();
+        assert_eq!(
+            legacy.current().overrides,
+            [
+                None,
+                Some(WebLanguage::En),
+                None,
+                Some(WebLanguage::ZhHant),
+                None
+            ]
+        );
+        stored["spaces"][0]["overrides"] = serde_json::json!([null, null, null]);
+        assert!(decode(&stored).is_err());
+
+        let space = &mut index.spaces[0];
+        space.split = true;
+        space.focus = Pane::Right;
+        space.right = Site::Muse;
+        space.last_site = Site::Muse;
+        space.overrides[Site::Muse as usize] = Some(WebLanguage::En);
+        index.save(&root).unwrap();
+        assert_eq!(Index::open(&root, false).unwrap(), index);
+        let disk: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(INDEX)).unwrap()).unwrap();
+        let row = &disk["spaces"][0];
+        assert_eq!(row["overrides"].as_array().unwrap().len(), 4);
+        assert_ne!(row["left"], row["right"]);
+        assert_eq!(row["right"], row["lastSite"]);
+        assert_ne!(row["right"], "muse");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn old_indexes_keep_sites_alive_and_release_is_per_workspace() {
         let root = temp();

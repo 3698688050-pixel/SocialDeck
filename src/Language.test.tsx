@@ -52,7 +52,7 @@ describe('设置 → 语言与网页偏好', () => {
     expect(within(main).getByText(/SocialDeck 发送给网站的语言请求/)).toBeInTheDocument();
     expect(within(main).getByText(/由平台账号、地区或站内设置决定/)).toBeInTheDocument();
 
-    for (const site of ['WhatsApp', 'X', 'Instagram', 'Telegram']) {
+    for (const site of ['WhatsApp', 'X', 'Instagram', 'Telegram', 'Muse']) {
       const select = within(main).getByRole('combobox', { name: `${site} 的网页首选语言例外` });
       expect(select).toHaveValue('');
       expect(within(select).getByRole('option', { name: '跟随全局（跟随界面（简体中文））' })).toBeInTheDocument();
@@ -80,7 +80,7 @@ describe('设置 → 语言与网页偏好', () => {
     expect(bridge.preferences.languages).toEqual({ ui: 'en', web: 'interface' });
     expect(bridge.calls).toContain('workspace:languages:nextStart');
     expect(bridge.calls).not.toContain('workspace:languages:reloadNow');
-    for (const site of ['WhatsApp', 'X', 'Instagram', 'Telegram']) {
+    for (const site of ['WhatsApp', 'X', 'Instagram', 'Telegram', 'Muse']) {
       expect(within(dialog).getByText(site)).toBeInTheDocument();
     }
     expect(within(screen.getByRole('main')).getByRole('combobox', { name: /WhatsApp/ })).toBeDisabled();
@@ -88,7 +88,7 @@ describe('设置 → 语言与网页偏好', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Apply on next launch' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(screen.getByText('Interface language saved. Web language for affected sites will apply on next launch.')).toBeInTheDocument();
-    expect(screen.getByText('Applies on next launch: WhatsApp, X, Instagram, Telegram')).toBeInTheDocument();
+    expect(screen.getByText('Applies on next launch: WhatsApp, X, Instagram, Telegram, Muse')).toBeInTheDocument();
     expect(bridge.calls).not.toContain('workspace:languages:reloadNow');
     expect(within(uiGroup('Interface language')).getByRole('radio', { name: '简体中文' })).toBeEnabled();
     expect(within(uiGroup('Interface language')).getByRole('radio', { name: 'English' })).toBeChecked();
@@ -123,6 +123,8 @@ describe('设置 → 语言与网页偏好', () => {
     let dialog = await screen.findByRole('alertdialog', { name: '更改网页语言偏好？' });
     expect(within(dialog).getByText('受影响的站点')).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: '现在重新加载' })).toHaveFocus();
+    fireEvent.keyDown(window, { key: 'Escape', isComposing: true });
+    expect(dialog).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(bridge.preferences.languages?.web).toBe('interface');
@@ -144,7 +146,7 @@ describe('设置 → 语言与网页偏好', () => {
     expect(bridge.calls).toContain('workspace:languages:nextStart');
     expect(within(webGroup()).getByRole('radio', { name: 'English' })).toBeChecked();
     expect(screen.getByText('已保存，将在下次启动生效。')).toBeInTheDocument();
-    expect(screen.getByText('将在下次启动生效：WhatsApp、X、Instagram、Telegram')).toBeInTheDocument();
+    expect(screen.getByText('将在下次启动生效：WhatsApp、X、Instagram、Telegram、Muse')).toBeInTheDocument();
     expect(bridge.calls).not.toContain('workspace:languages:reloadNow');
 
     fireEvent.click(within(webGroup()).getByRole('radio', { name: '繁體中文' }));
@@ -188,7 +190,7 @@ describe('单站例外与空间隔离', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '现在重新加载' }));
 
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
-    expect(bridge.space().overrides).toEqual([null, 'en', null, null]);
+    expect(bridge.space().overrides).toEqual([null, 'en', null, null, null]);
     expect(bridge.calls).toContain('workspace:override:reloadNow');
     expect(within(main).getByRole('combobox', { name: 'X 的网页首选语言例外' })).toHaveValue('en');
     expect(within(main).getByText('已设置网页偏好（本空间）')).toBeInTheDocument();
@@ -263,7 +265,7 @@ describe('单站例外与空间隔离', () => {
     dialog = await screen.findByRole('alertdialog', { name: '更改网页语言偏好？' });
     fireEvent.click(within(dialog).getByRole('button', { name: '下次启动生效' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
-    expect(bridge.space().overrides).toEqual([null, null, null, null]);
+    expect(bridge.space().overrides).toEqual([null, null, null, null, null]);
     expect(within(main).getByRole('combobox', { name: 'X 的网页首选语言例外' })).toHaveValue('');
     expect(within(main).getByRole('button', { name: '恢复跟随：X' })).toBeDisabled();
     expect(within(main).getByText('已保存，将在下次启动生效。')).toBeInTheDocument();

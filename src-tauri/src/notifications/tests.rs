@@ -1,6 +1,21 @@
 use super::*;
 use rusqlite::Connection;
 
+#[test]
+fn muse_is_not_a_notification_source() {
+    let prefs = Preferences {
+        web: [Permission::Allow; Site::SOCIAL.len()],
+        ..Default::default()
+    };
+    assert_eq!(prefs.permission(Site::Muse), Permission::Deny);
+    assert!(prefs.is_source_suppressed("muse"));
+    assert!(!Preferences::valid_source("muse"));
+    assert!(Site::SOCIAL
+        .iter()
+        .all(|s| Preferences::valid_source(s.label())));
+    assert_eq!(prefs.permission(Site::Telegram), Permission::Allow);
+}
+
 fn mail_msg(
     ws: &MailWorkspaceId,
     account: &MailAccountId,
@@ -231,4 +246,65 @@ fn quiet_hours_defer_without_permanently_muting_and_mail_action_rejects_non_mail
 
     drop(hub);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+#[ignore = "local SQLite benchmark: compare one-by-one and batched notification commands"]
+fn notification_command_cost() {
+    let root = std::env::temp_dir().join(format!("SocialDeck-cost-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let (tx, _rx) = mpsc::channel();
+    let ws: WorkspaceId = serde_json::from_str("\"default\"").unwrap();
+    let mut hub = Hub::new(&root, &ws, tx);
+    hub.ensure_open().unwrap();
+    for n in 0..200 {
+        let origin = NotificationOrigin::Social {
+            platform: Site::X,
+            event_id: n.to_string(),
+        };
+        queue::push(
+            &hub.index.as_ref().unwrap().0,
+            &hub.ws,
+            origin,
+            NotificationKind::WebNotification,
+            &hub.prefs,
+            true,
+        )
+        .unwrap();
+    }
+    let ids: Vec<_> = hub
+        .action(Action::ListEvents)
+        .unwrap()
+        .events
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(ids.len(), 200);
+    for chunk in [1, 200, 200, 1, 1, 200] {
+        hub.action(Action::SetEventsRead {
+            event_ids: ids.clone(),
+            unread: true,
+        })
+        .unwrap();
+        let mut bytes = 0;
+        let start = Instant::now();
+        for part in ids.chunks(chunk) {
+            let result = hub
+                .action(Action::SetEventsRead {
+                    event_ids: part.to_vec(),
+                    unread: false,
+                })
+                .unwrap();
+            bytes += serde_json::to_vec(&result).unwrap().len();
+        }
+        println!(
+            "batch={chunk} bytes={bytes} us={}",
+            start.elapsed().as_micros()
+        );
+        let events = hub.action(Action::ListEvents).unwrap().events;
+        assert_eq!(events.len(), ids.len());
+        assert!(events.iter().all(|e| !e.unread));
+    }
+    drop(hub);
+    std::fs::remove_dir_all(root).unwrap();
 }

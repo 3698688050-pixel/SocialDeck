@@ -62,10 +62,7 @@ impl SoundSettings {
             rule.validate()?;
         }
         for (source, rule) in &self.sources {
-            if !matches!(
-                source.as_str(),
-                "mail" | "application" | "whatsapp" | "x" | "instagram" | "telegram"
-            ) {
+            if !super::Preferences::valid_source(source) {
                 return Err("invalid_sound_source");
             }
             rule.validate()?;

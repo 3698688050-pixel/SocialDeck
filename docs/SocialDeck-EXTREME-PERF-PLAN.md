@@ -111,7 +111,7 @@
 ```text
 你负责 SocialDeck 极限性能与内存优化（第 1–3 步，先不做第 4 步原生 Win32 外壳重构）。
 
-项目路径：C:\Users\Admin\Documents\SocialDeck
+项目路径：%USERPROFILE%\Documents\SocialDeck
 基线分支：feature/v1.6-startup-rust-astra（保留 v1.53-ui 标签与现有回退开关）
 参考文档：
 - docs/SocialDeck-EXTREME-PERF-PLAN.md

@@ -118,25 +118,17 @@ fn key_signal(key: u32, ctrl: bool, alt: bool, shift: bool) -> Option<Signal> {
     if shift {
         return None;
     }
-    if ctrl && !alt {
-        if (0x31..=0x34).contains(&key) {
-            return Some(Signal::Shortcut(Site::ALL[(key - 0x31) as usize]));
-        }
-        if key == 0x35 {
-            return Some(Signal::OpenMail);
-        }
-        if key == 0x52 {
-            return Some(Signal::Command(crate::deck::Action::Reload));
-        }
-    } else if alt && !ctrl {
-        return match key {
-            0x25 => Some(Signal::Command(crate::deck::Action::Back)),
-            0x27 => Some(Signal::Command(crate::deck::Action::Forward)),
-            0x24 => Some(Signal::Command(crate::deck::Action::Home)),
-            _ => None,
-        };
+    use crate::deck::Action;
+    match (ctrl, alt, key) {
+        (true, false, 0x31..=0x34) => Some(Signal::Shortcut(Site::SOCIAL[(key - 0x31) as usize])),
+        (true, false, 0x35) => Some(Signal::OpenMail),
+        (true, false, 0x36) => Some(Signal::Shortcut(Site::Muse)),
+        (true, false, 0x52) => Some(Signal::Command(Action::Reload)),
+        (false, true, 0x25) => Some(Signal::Command(Action::Back)),
+        (false, true, 0x27) => Some(Signal::Command(Action::Forward)),
+        (false, true, 0x24) => Some(Signal::Command(Action::Home)),
+        _ => None,
     }
-    None
 }
 
 fn is_key_down(kind: COREWEBVIEW2_KEY_EVENT_KIND) -> bool {
@@ -151,6 +143,7 @@ fn external_uri(raw: String, site: Site) -> Option<Signal> {
     let url = tauri::Url::parse(&raw).ok()?;
     (url.scheme() == "https"
         && !site.allows(&url)
+        && !site.google_entry(&url)
         && url.username().is_empty()
         && url.password().is_none())
     .then_some(Signal::External(url))
@@ -415,7 +408,7 @@ pub fn attach(
         .map_err(|_| ())?
 }
 
-/// Attaches language header, Ctrl+1..4 return shortcuts, and safe external link
+/// Attaches language header, Ctrl+1..4 and Ctrl+6 return shortcuts, and safe external link
 /// interception to an embedded isolated webmail WebView2 child.
 pub fn attach_webmail(
     view: &View,
@@ -632,7 +625,7 @@ mod tests {
 
     #[test]
     fn exact_shortcuts_and_external_origins() {
-        for (i, site) in Site::ALL.into_iter().enumerate() {
+        for (i, site) in Site::SOCIAL.into_iter().enumerate() {
             assert_eq!(
                 key_signal(49 + i as u32, true, false, false),
                 Some(Signal::Shortcut(site))
@@ -655,12 +648,16 @@ mod tests {
             Some(Signal::Command(crate::deck::Action::Home))
         );
         assert_eq!(key_signal(0x35, true, false, false), Some(Signal::OpenMail));
+        assert_eq!(
+            key_signal(0x36, true, false, false),
+            Some(Signal::Shortcut(Site::Muse))
+        );
         assert!(is_key_down(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN));
         assert!(is_key_down(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN));
         assert!(!is_key_down(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP));
         for args in [
             (48, true, false, false),
-            (54, true, false, false),
+            (55, true, false, false),
             (53, true, true, false),
             (53, true, false, true),
             (49, false, false, false),
@@ -682,6 +679,7 @@ mod tests {
             assert!(external_uri(raw.into(), Site::X).is_none());
         }
         assert!(external_uri("https://example.org/".into(), Site::X).is_some());
+        assert!(external_uri("https://accounts.google.com/".into(), Site::Muse).is_none());
     }
 
     #[test]

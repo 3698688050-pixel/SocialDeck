@@ -94,6 +94,8 @@ function TelegramIcon({ size = 22 }: IconProps) {
   );
 }
 
+const museIcon = new URL('./assets/muse/app-squiggle.svg?no-inline', import.meta.url).href;
+
 export function SiteIcon({ site, size = 22 }: IconProps & { site: SiteId }) {
   switch (site) {
     case 'whatsapp':
@@ -102,6 +104,8 @@ export function SiteIcon({ site, size = 22 }: IconProps & { site: SiteId }) {
       return <XIcon size={size} />;
     case 'instagram':
       return <InstagramIcon size={size} />;
+    case 'muse':
+      return <img className="brand-icon" src={museIcon} width={size} height={size} alt="" />;
     case 'telegram':
       return <TelegramIcon size={size} />;
   }

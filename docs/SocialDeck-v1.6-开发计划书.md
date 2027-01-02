@@ -363,7 +363,7 @@ Astra：最终验收
 ```text
 你负责 SocialDeck 1.6 的阶段 1，只做只读性能基线和现状扫描，不修改任何源码，不创建功能代码，不改变配置。
 
-项目路径：C:\Users\Admin\Documents\SocialDeck
+项目路径：%USERPROFILE%\Documents\SocialDeck
 建议基线：提交 9a13be8，包含 v1.53-ui 及其后的 Windows 图标和快捷方式修复。
 
 目标是为三个方向提供可靠基线：

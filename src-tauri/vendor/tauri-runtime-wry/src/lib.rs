@@ -98,20 +98,25 @@ pub use tao::window::{Window, WindowBuilder as TaoWindowBuilder, WindowId as Tao
 pub use wry;
 pub use wry::webview_version;
 
-/// Next WebView2 profile name to apply to the next created webview. Set by the
-/// host app right before creating a webview when it shares one WebView2
-/// environment across several named profiles.
+/// Bind a named profile to its exact Tauri label, not the next arbitrary window.
+/// The guard clears a pending request even if construction fails before Wry runs.
 #[cfg(windows)]
-static NEXT_PROFILE_NAME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static PROFILE_NAMES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 #[cfg(windows)]
-pub fn set_next_profile_name(name: Option<String>) {
-  *NEXT_PROFILE_NAME.lock().unwrap() = name;
+pub struct ProfileBinding(String);
+
+#[cfg(windows)]
+impl Drop for ProfileBinding {
+  fn drop(&mut self) {
+    PROFILE_NAMES.lock().unwrap().remove(&self.0);
+  }
 }
 
 #[cfg(windows)]
-fn take_next_profile_name() -> Option<String> {
-  NEXT_PROFILE_NAME.lock().unwrap().take()
+pub fn bind_profile(label: &str, name: &str) -> ProfileBinding {
+  PROFILE_NAMES.lock().unwrap().insert(label.into(), name.into());
+  ProfileBinding(label.into())
 }
 
 #[cfg(windows)]
@@ -5013,7 +5018,7 @@ You may have it installed on another user account, but it is not available for t
       webview_builder = webview_builder.with_environment(environment);
     }
 
-    if let Some(profile_name) = take_next_profile_name() {
+    if let Some(profile_name) = PROFILE_NAMES.lock().unwrap().remove(&label) {
       webview_builder = webview_builder.with_profile_name(profile_name);
     }
 

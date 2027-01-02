@@ -677,7 +677,27 @@ fn start(host: &Host, frame: Frame, liquid: bool, hold_until_loaded: bool) -> bo
         return false;
     };
     let owner = handle.0;
+    // Never create a layered window or query theme data for a hidden/minimized host.
+    // SAFETY: called on the owning UI thread with the host's HWND.
+    if unsafe { IsWindowVisible(owner) == 0 || IsIconic(owner) != 0 } {
+        cancel();
+        return false;
+    }
     let existing = LAYER.get().filter(|l| l.owner == owner);
+    // A burst of warm selections in the same pane shares the current animation.
+    // Don't redraw a full-size first frame or reset its timer on every click.
+    if liquid
+        && !hold_until_loaded
+        && existing.is_some_and(|l| {
+            l.liquid
+                && !l.hold_until_loaded
+                && l.frame == frame
+                && l.start
+                    .is_some_and(|start| start.elapsed().as_millis() < LIQUID_DURATION_MS)
+        })
+    {
+        return true;
+    }
     let Some(window) = existing.map(|l| l.window).or_else(|| Layer::create(owner)) else {
         return false;
     };

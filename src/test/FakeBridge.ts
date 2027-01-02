@@ -19,7 +19,7 @@ import type {
   WorkspaceIndex,
   WorkspaceState,
 } from '../model';
-import { SITE_ORDER } from '../model';
+import { SITE_ORDER, SOCIAL_ORDER } from '../model';
 import type {
   MailAccount,
   MailAccountAction,
@@ -37,10 +37,11 @@ const HOSTS: Record<SiteId, string> = {
   x: 'x.com',
   instagram: 'www.instagram.com',
   telegram: 'web.telegram.org',
+  muse: 'muse.ai',
 };
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-const emptyOverrides = (): (WebLanguage | null)[] => [null, null, null, null];
+const emptyOverrides = (): (WebLanguage | null)[] => SITE_ORDER.map(() => null);
 
 /** In-memory model of the real Rust bridge for UI interaction tests. */
 export class FakeBridge implements AppBridge {
@@ -108,8 +109,8 @@ export class FakeBridge implements AppBridge {
     await this.failIf('notifications');
     if (workspace !== this.index.active) throw new Error('stale_workspace');
     const status: NotificationStatus = this.notificationStore.get(workspace) ?? {
-      workspace, links: {}, pending: 0, delivery: 'ready', web: SITE_ORDER.map(() => 'notLoaded'),
-      preferences: { enabled: false, mailSync: false, quiet: null, muted: [], web: SITE_ORDER.map(() => 'unset') },
+      workspace, links: {}, pending: 0, delivery: 'ready', web: SOCIAL_ORDER.map(() => 'notLoaded'),
+      preferences: { enabled: false, mailSync: false, quiet: null, muted: [], web: SOCIAL_ORDER.map(() => 'unset') },
     };
     const events = this.notificationEvents.get(workspace) ?? [];
     let preview: PreviewAudio | null = null;

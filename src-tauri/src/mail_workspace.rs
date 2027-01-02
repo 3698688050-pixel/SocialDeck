@@ -181,6 +181,24 @@ pub fn apply_remote(
     }
 }
 
+fn load_account(
+    index: &crate::mail_client::Index,
+    ws: &MailWorkspaceId,
+    account_id: &MailAccountId,
+) -> Result<(crate::mail::MailAccount, String), MailError> {
+    let scope = AccountScope {
+        workspace_id: ws.clone(),
+        account_id: account_id.clone(),
+    };
+    let account = index
+        .get_account(&scope)?
+        .ok_or(MailError::InvalidConfiguration)?;
+    let login = index
+        .get_login(&scope)?
+        .ok_or(MailError::InvalidConfiguration)?;
+    Ok((account, login))
+}
+
 pub fn apply_remote_with_store(
     root: &Path,
     workspace_id: &str,
@@ -191,16 +209,7 @@ pub fn apply_remote_with_store(
     let mut index = open_production_index(root)?;
     match action {
         Action::ListFolders { account_id } => {
-            let scope = AccountScope {
-                workspace_id: ws.clone(),
-                account_id: account_id.clone(),
-            };
-            let account = index
-                .get_account(&scope)?
-                .ok_or(MailError::InvalidConfiguration)?;
-            let login = index
-                .get_login(&scope)?
-                .ok_or(MailError::InvalidConfiguration)?;
+            let (account, login) = load_account(&index, &ws, &account_id)?;
             let oauth = AccountOauth::new(store, account.oauth.as_ref());
             let client = Client::new(&account, &login, store, Some(&oauth))?;
             let folders = client.list_folders()?;
@@ -221,20 +230,12 @@ pub fn apply_remote_with_store(
             limit,
         } => {
             let folder = clean_folder(&folder)?;
-            let scope = AccountScope {
-                workspace_id: ws.clone(),
-                account_id: account_id.clone(),
-            };
-            let account = index
-                .get_account(&scope)?
-                .ok_or(MailError::InvalidConfiguration)?;
-            let login = index
-                .get_login(&scope)?
-                .ok_or(MailError::InvalidConfiguration)?;
+            let (account, login) = load_account(&index, &ws, &account_id)?;
             let oauth = AccountOauth::new(store, account.oauth.as_ref());
             let client = Client::new(&account, &login, store, Some(&oauth))?;
             let mut mailbox = client.mailbox(&folder)?;
-            let previous = index.cursor(&scope, &folder)?;
+            let scope = &account.scope;
+            let previous = index.cursor(scope, &folder)?;
             let page_limit = limit.unwrap_or(50).clamp(1, 100);
             let batch = mailbox.sync(previous.as_ref(), page_limit)?;
             let has_more = batch.has_more;
@@ -245,10 +246,10 @@ pub fn apply_remote_with_store(
                 .copied()
                 .unwrap_or_default();
             if let Ok(probed) = mailbox.probe_writable() {
-                let _ = index.set_capabilities(&scope, probed);
+                let _ = index.set_capabilities(scope, probed);
                 caps = probed;
             }
-            let messages = index.list_messages(&scope, &folder, page_limit, 0)?;
+            let messages = index.list_messages(scope, &folder, page_limit, 0)?;
             let mut res = Response::empty(ws.as_str());
             res.account_id = Some(account_id);
             res.folder = Some(folder);
@@ -263,16 +264,7 @@ pub fn apply_remote_with_store(
             allow_remote_images,
         } => {
             let folder = clean_folder(&remote_id.folder)?;
-            let scope = AccountScope {
-                workspace_id: ws.clone(),
-                account_id: account_id.clone(),
-            };
-            let account = index
-                .get_account(&scope)?
-                .ok_or(MailError::InvalidConfiguration)?;
-            let login = index
-                .get_login(&scope)?
-                .ok_or(MailError::InvalidConfiguration)?;
+            let (account, login) = load_account(&index, &ws, &account_id)?;
             let oauth = AccountOauth::new(store, account.oauth.as_ref());
             let client = Client::new(&account, &login, store, Some(&oauth))?;
             let mut mailbox = client.mailbox(&folder)?;

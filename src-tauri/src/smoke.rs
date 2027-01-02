@@ -22,7 +22,7 @@ mod ui03;
 mod ui04;
 mod ui05;
 mod ui06;
-pub use perf::mark_startup;
+pub use perf::{mark_startup, record_switch};
 
 pub fn glass_probe() -> bool {
     let visible_perf = std::env::var_os("SOCIALDECK_PERF").is_some()
@@ -57,13 +57,13 @@ pub struct Report {
     active: Option<Site>,
     deck: crate::deck::Deck,
     collapsed: bool,
-    ids: [Option<u64>; 4],
-    phases: [Option<Phase>; 4],
-    details: [Option<Navigation>; 4],
+    ids: [Option<u64>; Site::COUNT],
+    phases: [Option<Phase>; Site::COUNT],
+    details: [Option<Navigation>; Site::COUNT],
     valid: bool,
     width: u32,
     panel: Panel,
-    low_memory: [bool; 4],
+    low_memory: [bool; Site::COUNT],
     embedded_webmail: Option<(String, bool)>,
     mail_ready: Option<u64>,
 }
@@ -153,7 +153,35 @@ fn wait(c: &Control, seconds: u64, check: impl Fn(&Report) -> bool) -> Report {
         thread::sleep(Duration::from_millis(80));
     }
 }
+fn assert_muse_ready(all: &Report) {
+    let muse = Site::Muse as usize;
+    assert_eq!(
+        all.phases[muse],
+        Some(Phase::Ready),
+        "Muse navigation: {:?}",
+        all.details[muse]
+    );
+    assert!(
+        matches!(&all.details[muse], Some((host, 200..=299, 0, None)) if host == Site::Muse.host()),
+        "Muse did not return from sign-in: {:?}",
+        all.details[muse]
+    );
+    println!("PASS Muse official navigation {:?}", all.details[muse]);
+}
+
 fn exercise(host: &Host, c: &Control) {
+    if std::env::args().any(|arg| arg == "muse-only") {
+        let report = wait(c, 55, |r| {
+            r.active == Some(Site::Muse)
+                && !matches!(
+                    r.phases[Site::Muse as usize],
+                    None | Some(Phase::Creating | Phase::Loading)
+                )
+        });
+        assert_eq!(report.ids.iter().flatten().count(), 1);
+        assert_muse_ready(&report);
+        return;
+    }
     if std::env::args().any(|a| a == "mismatch") {
         let report = wait(c, 15, |r| r.issue == Some((Site::Whatsapp, Phase::Storage)));
         assert!(report.active.is_none() && report.ids.iter().all(Option::is_none));
@@ -202,7 +230,7 @@ fn exercise(host: &Host, c: &Control) {
             .iter()
             .all(|p| !matches!(p, None | Some(Phase::Creating | Phase::Loading)))
     });
-    println!("Official navigation {:?} {:?}", all.phases, all.details);
+    println!("Site navigation {:?} {:?}", all.phases, all.details);
     for site in Site::ALL {
         let i = site as usize;
         if all.phases[i] != Some(Phase::Ready) {
@@ -219,6 +247,11 @@ fn exercise(host: &Host, c: &Control) {
         }
     }
     let all = wait(c, 5, |_| true);
+    if local_url(Site::Muse).is_some() {
+        perf::validate_loaded(&all.phases).unwrap();
+    } else {
+        assert_muse_ready(&all);
+    }
     let size = PhysicalSize::new(
         (1000.0 * host.scale_factor().unwrap()) as u32,
         (680.0 * host.scale_factor().unwrap()) as u32,
@@ -227,19 +260,22 @@ fn exercise(host: &Host, c: &Control) {
     wait(c, 6, |r| r.width == size.width);
     println!("PASS React buttons, host resize, controller visibility and physical bounds");
     for i in 0..200 {
-        let site = Site::ALL[i % 4];
+        let site = Site::ALL[i % Site::COUNT];
         c.choose(site, false).unwrap();
         let r = wait(c, 6, |r| r.active == Some(site));
         assert_eq!(all.ids, r.ids);
     }
-    println!("PASS 200 sequential switches, 4 reused instances");
+    println!(
+        "PASS 200 sequential switches, {} reused instances",
+        Site::COUNT
+    );
     for i in 0..201 {
-        c.choose(Site::ALL[i % 4], false).unwrap();
+        c.choose(Site::ALL[i % Site::COUNT], false).unwrap();
     }
     wait(c, 6, |r| r.active == Some(Site::Whatsapp));
     c.choose(Site::X, true).unwrap();
     let after = wait(c, 15, |r| r.active == Some(Site::X));
-    for i in 0..4 {
+    for i in 0..Site::COUNT {
         assert_eq!(all.ids[i] == after.ids[i], i != Site::X as usize);
     }
     let rail = host.get_webview("shell").unwrap();
@@ -310,7 +346,10 @@ pub fn start(host: Host, control: Control) {
                 perf::gmail(&control);
             } else if std::env::var_os("SOCIALDECK_PERF").is_some() {
                 perf::exercise(&host, &control);
-            } else if local_url(Site::X).is_some() {
+            } else if local_url(Site::X).is_some()
+                && !std::env::args()
+                    .any(|a| matches!(a.as_str(), "mismatch" | "first" | "restart" | "duplicate"))
+            {
                 isolation::exercise(&host, &control);
             } else {
                 exercise(&host, &control);

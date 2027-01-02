@@ -67,7 +67,7 @@ fn position(changes: &[Move], rollback: bool) -> Result<(), Phase> {
     }
 }
 
-fn close_all(tabs: [Option<Tab>; 4]) {
+fn close_all(tabs: [Option<Tab>; Site::COUNT]) {
     for tab in tabs.into_iter().flatten() {
         let _ = tab.view.close();
     }
@@ -116,10 +116,11 @@ impl Manager {
     ) -> Result<bool, Phase> {
         let layout = self.layout();
         let mut changes = Vec::new();
-        let mut frames = [None; 4];
+        let mut frames = [None; Site::COUNT];
         // Views that become visible now: their memory target / suspension is restored
         // inside the same UI dispatch as the show() below (one round trip, not three).
         let mut waking: Vec<(usize, View, bool)> = Vec::new();
+        let can_suspend = memory::suspension_enabled();
         for site in Site::ALL {
             let i = site as usize;
             if let Some(tab) = self.tabs[i].as_mut() {
@@ -128,7 +129,9 @@ impl Manager {
                     .and_then(|l| l.frame(deck, site));
                 if after.is_some() && (tab.bounds.is_none() || tab.low_memory) {
                     tab.prepare_foreground();
-                    waking.push((i, tab.view.clone(), tab.low_memory));
+                    if tab.low_memory || can_suspend {
+                        waking.push((i, tab.view.clone(), tab.low_memory));
+                    }
                 }
                 frames[i] = after;
                 if after != tab.bounds {

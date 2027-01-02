@@ -3,7 +3,6 @@ import { flushSync } from 'react-dom';
 import type { AppBridge } from './bridge';
 import { tauriBridge } from './bridge';
 import {
-  ArrowLeftIcon,
   BellIcon,
   BrandIcon,
   ChevronDownIcon,
@@ -17,7 +16,7 @@ import {
   WorkspaceIcon,
 } from './icons';
 import type { PromptChoice } from './SettingsPage';
-import { BrowserDeck, PaneMark } from './BrowserDeck';
+import { BrowserDeck, DeckNavigation, PaneMark } from './BrowserDeck';
 
 const SettingsPage = lazy(() =>
   import('./SettingsPage').then((module) => ({ default: module.SettingsPage })),
@@ -50,7 +49,7 @@ import type {
   WorkspaceIndex,
   WorkspaceState,
 } from './model';
-import { SITE_NAMES, SITE_ORDER } from './model';
+import { RAIL_ORDER, SITE_NAMES, SITE_ORDER } from './model';
 import type { MessageKey, Notice, ResolvedUi, Translate } from './i18n';
 import { localeTag, makeTranslator, resolveUiLanguage } from './i18n';
 
@@ -75,19 +74,6 @@ const GMAIL_BAR_COPY = {
   zhHant: { back: '上一頁 · Gmail', forward: '下一頁 · Gmail', reload: '重新整理 · Gmail', home: 'Gmail 首頁', other: '其他信箱', returnPlatform: '返回平台' },
   en: { back: 'Go back · Gmail', forward: 'Go forward · Gmail', reload: 'Reload · Gmail', home: 'Gmail home', other: 'Other mail', returnPlatform: 'Back to platforms' },
 } satisfies Record<ResolvedUi, Record<'back' | 'forward' | 'reload' | 'home' | 'other' | 'returnPlatform', string>>;
-
-const PHASE_KEYS = {
-  creating: 'phase.creating',
-  loading: 'phase.loading',
-  partial: 'phase.partial',
-  ready: 'phase.ready',
-  failed: 'phase.failed',
-  crashed: 'phase.crashed',
-  unresponsive: 'phase.unresponsive',
-  timeout: 'phase.timeout',
-  storage: 'phase.storage',
-  display: 'phase.display',
-} as const satisfies Record<Snapshot['phase'], MessageKey>;
 
 function siteList(sites: readonly SiteId[], ui: ResolvedUi): string {
   return sites.map((site) => SITE_NAMES[site]).join(ui === 'en' ? ', ' : '、');
@@ -118,13 +104,14 @@ function PhaseTag({ phase, t }: { phase: Snapshot['phase']; t: Translate }) {
   return (
     <span className={`phase${warning ? ' warn' : ''}`}>
       <span className={busy ? 'spinner' : 'phase-dot'} aria-hidden="true" />
-      {t(PHASE_KEYS[phase])}
+      {t(`phase.${phase}`)}
     </span>
   );
 }
 
-const PlatformButton = memo(function PlatformButton({ id, selected, side, ui, disabled, onRequest }: {
+const PlatformButton = memo(function PlatformButton({ id, selected, side, ui, disabled, onRequest, shortcut }: {
   id: SiteId;
+  shortcut: number;
   side?: 'left' | 'right';
   ui: ResolvedUi;
   selected: boolean;
@@ -133,8 +120,8 @@ const PlatformButton = memo(function PlatformButton({ id, selected, side, ui, di
 }) {
   return (
     <button type="button" className={`site-button ${id}`} aria-pressed={selected}
-      title={`${SITE_NAMES[id]} · Ctrl+${SITE_ORDER.indexOf(id) + 1}`}
-      aria-keyshortcuts={`Control+${SITE_ORDER.indexOf(id) + 1}`}
+      title={`${SITE_NAMES[id]} · Ctrl+${shortcut}`}
+      aria-keyshortcuts={`Control+${shortcut}`}
       disabled={disabled} onClick={() => onRequest(id)}>
       {side && <PaneMark side={side} ui={ui} />}
       <SiteIcon site={id} />
@@ -194,7 +181,10 @@ function Rail({
   const workspaceDisabled = error || !state || busy;
   const panes = state?.panel === 'rail' && state.deck.split && state.deck.panes.length === 2
     ? state.deck.panes : undefined;
-  const selectedIndex = mailOpen ? SITE_ORDER.length : state?.active && SITE_ORDER.indexOf(state.active);
+  const selected = mailOpen ? 'mail' : state?.active;
+  const selectedIndex = selected && RAIL_ORDER.indexOf(selected);
+  const gmail = state?.mail_entry_mode === 'gmail-primary';
+  const mailName = gmail ? 'Gmail' : t('rail.mail');
 
   return (
     <aside className="rail" aria-label="SocialDeck">
@@ -227,23 +217,18 @@ function Rail({
           <span aria-hidden="true" className="rail-capsule"
             style={{ '--selection-index': selectedIndex } as CSSProperties} />
         )}
-        {SITE_ORDER.map((id) => (
-          <PlatformButton key={id} id={id} selected={!mailOpen && state?.active === id}
+        {RAIL_ORDER.map((id, index) => id === 'mail' ? (
+          <button key={id} type="button" className="site-button mail" aria-pressed={mailOpen}
+            title={`${mailName} · Ctrl+${index + 1}`} aria-keyshortcuts={`Control+${index + 1}`}
+            disabled={workspaceDisabled} onClick={onToggleMail}>
+            {gmail ? <GmailIcon /> : <MailIcon />}
+            <span className="site-name">{mailName}</span>
+          </button>
+        ) : (
+          <PlatformButton key={id} id={id} selected={selected === id} shortcut={index + 1}
             side={panes?.[0].site === id ? 'left' : panes?.[1].site === id ? 'right' : undefined}
             ui={ui} disabled={navDisabled} onRequest={onRequest} />
         ))}
-        <button
-          type="button"
-          className="site-button mail"
-          aria-pressed={mailOpen}
-          title={`${state?.mail_entry_mode === 'gmail-primary' ? 'Gmail' : t('rail.mail')} · Ctrl+5`}
-          aria-keyshortcuts="Control+5"
-          disabled={error || !state || busy}
-          onClick={onToggleMail}
-        >
-          {state?.mail_entry_mode === 'gmail-primary' ? <GmailIcon /> : <MailIcon />}
-          <span className="site-name">{state?.mail_entry_mode === 'gmail-primary' ? 'Gmail' : t('rail.mail')}</span>
-        </button>
       </nav>
 
       <button
@@ -367,10 +352,6 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
   const snippetsOpen = overlayOpen && overlay === 'snippets';
   const notificationsOpen = overlayOpen && overlay === 'notifications';
 
-  useEffect(() => {
-    if (optimisticActive && state?.active === optimisticActive) setOptimisticActive(null);
-  }, [state?.active, optimisticActive]);
-
   const applyWorkspace = useCallback((value: WorkspaceState) => {
     setWorkspaceIndex(value.index);
     setLanguages(value.languages);
@@ -389,8 +370,16 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
         const switchedWorkspace = previousWorkspace !== undefined && previousWorkspace !== next.workspace;
         previous = next.active;
         previousWorkspace = next.workspace;
-        if (switchedSite || switchedWorkspace) flushSync(() => setState(next));
-        else setState(next);
+        const commit = () => {
+          setState(next);
+          setOptimisticActive(pending => {
+            if (switchedWorkspace || pending === next.active) return null;
+            if (pending === next.target && next.phase !== 'creating' && next.phase !== 'loading') return null;
+            return pending;
+          });
+        };
+        if (switchedSite || switchedWorkspace) flushSync(commit);
+        else commit();
       })
       .then(async (preferences) => {
         if (disposed) return;
@@ -482,12 +471,12 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
   const request = useCallback((site: SiteId, retry = false) => {
     if (connectionError || panelBusy) return;
     setRailNotice(undefined);
-    if (!retry) setOptimisticActive(site);
+    if (!retry) setOptimisticActive(site === state?.active ? null : site);
     (retry ? bridge.retrySite(site) : bridge.selectSite(site)).catch(() => {
       setOptimisticActive(null);
       setConnectionError(true);
     });
-  }, [bridge, connectionError, panelBusy]);
+  }, [bridge, connectionError, panelBusy, state?.active]);
 
   const toggleMail = useCallback(() => {
     if (connectionError || !state || panelBusy) return;
@@ -529,15 +518,12 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
     function shortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.shiftKey || event.metaKey) return;
       if (event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable=true]')) return;
-      if (event.ctrlKey && !event.altKey && /^[1-4]$/.test(event.key)) {
+      const entry = event.ctrlKey && !event.altKey ? RAIL_ORDER[Number(event.key) - 1] : undefined;
+      if (entry) {
         event.preventDefault();
-        if (!event.repeat) request(SITE_ORDER[Number(event.key) - 1]);
-        return;
-      }
-      if (event.ctrlKey && !event.altKey && event.key === '5') {
-        event.preventDefault();
-        if (!event.repeat) toggleMail();
-        return;
+        if (event.repeat) return;
+        if (entry === 'mail') return toggleMail();
+        return request(entry);
       }
       if (mailOpen && !gmailPrimaryActive) return;
       const kind = event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'r' ? 'reload'
@@ -848,36 +834,25 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
         state.mail_entry_mode === 'gmail-primary' && !showOtherMail ? (
           <section className="browser-deck" data-layout="single" aria-label="Gmail" aria-busy={deckBusy}>
             <div className="deck-bar" data-side="left" data-focused="true">
-              <div className="deck-nav">
-                <button type="button" data-deck="back" aria-label={GMAIL_BAR_COPY[ui].back} title={`${GMAIL_BAR_COPY[ui].back} (Alt+←)`}
-                  disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'back' })}>
-                  <ArrowLeftIcon />
-                </button>
-                <button type="button" data-deck="forward" aria-label={GMAIL_BAR_COPY[ui].forward} title={`${GMAIL_BAR_COPY[ui].forward} (Alt+→)`}
-                  disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'forward' })}>
-                  <ArrowLeftIcon />
-                </button>
-                <button type="button" data-deck="reload" aria-label={GMAIL_BAR_COPY[ui].reload} title={`${GMAIL_BAR_COPY[ui].reload} (Ctrl+R)`}
-                  disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'reload' })}>
-                  <RefreshIcon size={16} />
-                </button>
-                <button type="button" data-deck="home" aria-label={GMAIL_BAR_COPY[ui].home} title={`${GMAIL_BAR_COPY[ui].home} (Alt+Home)`}
-                  disabled={panelBusy || connectionError} onClick={() => void runDeck({ kind: 'home' })}>
-                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M3 11 12 3l9 8m-16-1v10h5v-6h4v6h5V10" />
-                  </svg>
-                </button>
-              </div>
-              <button type="button" className="deck-title" aria-pressed="true" title="Gmail · mail.google.com">
+              <DeckNavigation busy={panelBusy || connectionError} onAction={runDeck}
+                labelFor={kind => GMAIL_BAR_COPY[ui][kind]} />
+              <span className="deck-title gmail-title" title="Gmail · mail.google.com">
                 <span className="deck-status" data-phase="ready" />
                 <span className="deck-identity"><strong>Gmail</strong><bdi>mail.google.com</bdi></span>
-              </button>
+              </span>
               <div className="deck-layout">
                 <button type="button" className="deck-pill-btn" disabled={panelBusy || connectionError}
-                  onClick={() => {
-                    void bridge.mailWorkspace(state.workspace, { kind: 'closeEmbeddedWebmail' }).catch(() => {});
-                    setShowOtherMail(true);
+                  onClick={async () => {
+                    setDeckBusy(true);
+                    setRailNotice(undefined);
+                    try {
+                      await bridge.mailWorkspace(state.workspace, { kind: 'closeEmbeddedWebmail' });
+                      setShowOtherMail(true);
+                    } catch {
+                      setRailNotice('rail.cannotClose');
+                    } finally {
+                      setDeckBusy(false);
+                    }
                   }}>
                   {GMAIL_BAR_COPY[ui].other}
                 </button>
@@ -898,12 +873,21 @@ export function App({ bridge = tauriBridge, systemLocale }: AppProps) {
               ui={ui}
               initialAccountId={targetMailAccountId}
               initialRemoteId={targetMailRemoteId}
-              onClose={() => {
-                if (state.mail_entry_mode === 'gmail-primary') {
+              returning={deckBusy}
+              backLabel={state.mail_entry_mode === 'gmail-primary'
+                ? (ui === 'en' ? 'Back to Gmail' : '返回 Gmail') : undefined}
+              onClose={async () => {
+                if (state.mail_entry_mode !== 'gmail-primary') return toggleMail();
+                if (panelBusy) return;
+                setDeckBusy(true);
+                setRailNotice(undefined);
+                try {
+                  await bridge.openMail(true);
                   setShowOtherMail(false);
-                  void bridge.openMail().catch(() => setRailNotice('rail.cannotOpenMail'));
-                } else {
-                  void toggleMail();
+                } catch {
+                  setRailNotice('rail.cannotOpenMail');
+                } finally {
+                  setDeckBusy(false);
                 }
               }}
             />

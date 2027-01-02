@@ -60,17 +60,22 @@ pub struct Preferences {
     mail_sync: bool,
     quiet: Option<[u16; 2]>,
     muted: Vec<String>,
-    pub web: [Permission; 4],
+    pub web: [Permission; Site::SOCIAL.len()],
 }
 impl Preferences {
+    fn permission(&self, site: Site) -> Permission {
+        self.web
+            .get(site as usize)
+            .copied()
+            .unwrap_or(Permission::Deny)
+    }
+    fn valid_source(source: &str) -> bool {
+        matches!(source, "mail" | "application")
+            || Site::SOCIAL.iter().any(|site| site.label() == source)
+    }
     fn validate(&self) -> Result<(), ()> {
-        if self.muted.len() > 6
-            || self.muted.iter().any(|s| {
-                !matches!(
-                    s.as_str(),
-                    "mail" | "application" | "whatsapp" | "x" | "instagram" | "telegram"
-                )
-            })
+        if self.muted.len() > Site::SOCIAL.len() + 2
+            || self.muted.iter().any(|s| !Self::valid_source(s))
             || self
                 .quiet
                 .is_some_and(|[a, b]| a >= 1440 || b >= 1440 || a == b)
@@ -86,7 +91,7 @@ impl Preferences {
         let allowed = match source {
             "mail" => self.mail_sync,
             "application" => true,
-            label => Site::ALL
+            label => Site::SOCIAL
                 .into_iter()
                 .any(|s| s.label() == label && self.web[s as usize] == Permission::Allow),
         };
@@ -194,7 +199,7 @@ pub struct Status {
     preferences: Preferences,
     delivery: Delivery,
     pending: u32,
-    pub web: [web::State; 4],
+    pub web: [web::State; Site::SOCIAL.len()],
     links: HashMap<MailAccountId, Link>,
     events: Vec<NotificationEvent>,
     accounts: Vec<MailAccount>,
@@ -281,7 +286,7 @@ impl Hub {
     }
     pub fn permission(&self, space: &WorkspaceId, site: Site) -> Permission {
         if space.as_str() == self.ws.as_str() {
-            self.prefs.web[site as usize]
+            self.prefs.permission(site)
         } else {
             Permission::Unset
         }
@@ -382,10 +387,7 @@ impl Hub {
             }
             Action::SetSourceMuted { source, muted } => {
                 include_events = true;
-                if !matches!(
-                    source.as_str(),
-                    "mail" | "application" | "whatsapp" | "x" | "instagram" | "telegram"
-                ) {
+                if !Preferences::valid_source(&source) {
                     return Err("invalid_notification_source");
                 }
                 let mut next = self.prefs.clone();
@@ -529,10 +531,7 @@ impl Hub {
                     .map_err(|_| "notification_storage")?;
             }
             Action::PreviewSound { source } => {
-                if !matches!(
-                    source.as_str(),
-                    "mail" | "application" | "whatsapp" | "x" | "instagram" | "telegram"
-                ) {
+                if !Preferences::valid_source(&source) {
                     return Err("invalid_sound_source");
                 }
                 let rule = self.sound.resolve(self.ws.as_str(), &source);
@@ -582,7 +581,7 @@ impl Hub {
             preferences: self.prefs.clone(),
             delivery: self.delivery,
             pending,
-            web: [web::State::NotLoaded; 4],
+            web: [web::State::NotLoaded; Site::SOCIAL.len()],
             links: self
                 .workers
                 .iter()
@@ -597,7 +596,7 @@ impl Hub {
         })
     }
     pub fn web_event(&mut self, site: Site, event: web::Notice) {
-        if self.prefs.web[site as usize] != Permission::Allow {
+        if self.prefs.permission(site) != Permission::Allow {
             return;
         }
         let Some(index) = &self.index else { return };

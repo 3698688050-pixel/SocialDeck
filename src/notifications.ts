@@ -1,4 +1,4 @@
-import type { SiteId, WorkspaceId } from './model';
+import { SOCIAL_ORDER, type SocialSite, type WorkspaceId } from './model';
 import type {
   MailAccount,
   MailAccountId,
@@ -7,7 +7,8 @@ import type {
   NotificationEvent,
 } from './mail';
 
-export type Source = SiteId | 'mail' | 'application';
+export type Source = SocialSite | 'mail' | 'application';
+export const NOTIFICATION_SOURCES: readonly Source[] = ['mail', 'application', ...SOCIAL_ORDER];
 export type Permission = 'unset' | 'allow' | 'deny' | 'revoked';
 export type WebState = 'notLoaded' | 'unavailable' | 'waiting' | 'requested' | 'granted'
   | 'denied' | 'revoked' | 'received' | 'noIdentity';
@@ -35,7 +36,7 @@ export interface NotificationPreferences {
   mailSync: boolean;
   quiet: [number, number] | null;
   muted: Source[];
-  /** One decision per site in SITE_ORDER. */
+  /** One decision per site in SOCIAL_ORDER. */
   web: Permission[];
 }
 export interface NotificationStatus {

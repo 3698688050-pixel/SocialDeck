@@ -274,7 +274,7 @@ pub(super) fn dispatch(
 }
 
 fn parse_site(source: &str) -> Option<Site> {
-    Site::ALL.into_iter().find(|s| s.label() == source)
+    Site::SOCIAL.into_iter().find(|s| s.label() == source)
 }
 fn parse_kind(kind: &str) -> Option<Kind> {
     serde_json::from_value(serde_json::Value::String(kind.to_owned())).ok()
@@ -374,15 +374,7 @@ pub(super) fn set_events_read(
     event_ids: &[String],
     unread: bool,
 ) -> Result<(), ()> {
-    let tx = db.transaction().map_err(|_| ())?;
-    for id in event_ids {
-        tx.execute(
-            "UPDATE notification_events SET unread=? WHERE workspace_id=? AND event_id=?",
-            params![unread, ws, id],
-        )
-        .map_err(|_| ())?;
-    }
-    tx.commit().map_err(|_| ())
+    update_events(db, ws, event_ids, unread, false)
 }
 
 pub(super) fn dismiss_events(
@@ -390,14 +382,27 @@ pub(super) fn dismiss_events(
     ws: &str,
     event_ids: &[String],
 ) -> Result<(), ()> {
+    update_events(db, ws, event_ids, false, true)
+}
+
+fn update_events(
+    db: &mut Connection,
+    ws: &str,
+    event_ids: &[String],
+    unread: bool,
+    dismiss: bool,
+) -> Result<(), ()> {
+    let sql = if dismiss {
+        "UPDATE notification_events SET state='dismissed', unread=? WHERE workspace_id=? AND event_id=?"
+    } else {
+        "UPDATE notification_events SET unread=? WHERE workspace_id=? AND event_id=?"
+    };
     let tx = db.transaction().map_err(|_| ())?;
+    let mut stmt = tx.prepare_cached(sql).map_err(|_| ())?;
     for id in event_ids {
-        tx.execute(
-            "UPDATE notification_events SET state='dismissed', unread=0 WHERE workspace_id=? AND event_id=?",
-            params![ws, id],
-        )
-        .map_err(|_| ())?;
+        stmt.execute(params![unread, ws, id]).map_err(|_| ())?;
     }
+    drop(stmt);
     tx.commit().map_err(|_| ())
 }
 

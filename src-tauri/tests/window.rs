@@ -57,6 +57,17 @@ fn round02_mail_view_and_embedded_webmail() {
 #[test]
 fn manages_views_across_two_processes() {
     let _serial = WINDOW_TEST.lock().unwrap_or_else(|err| err.into_inner());
+    verify_restart(None);
+}
+
+#[test]
+fn manages_views_offline() {
+    let _serial = WINDOW_TEST.lock().unwrap_or_else(|err| err.into_inner());
+    let server = fixture::start_server();
+    verify_restart(Some(server.addr.port()));
+}
+
+fn verify_restart(port: Option<u16>) {
     let id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -72,7 +83,11 @@ fn manages_views_across_two_processes() {
     assert_eq!(rejected.code(), Some(2));
     assert!(!root.join("profiles/whatsapp").exists());
     for mode in ["mismatch", "first", "restart"] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_socialdeck"))
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_socialdeck"));
+        if let Some(port) = port {
+            cmd.env("SOCIALDECK_LOCAL_PORT", port.to_string());
+        }
+        let mut child = cmd
             .env("SOCIALDECK_TEST_ID", &id)
             .arg(mode)
             .spawn()

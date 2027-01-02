@@ -17,7 +17,7 @@ export interface AppBridge {
   retrySite(site: SiteId): Promise<void>;
   openSettings(): Promise<void>;
   closeSettings(): Promise<void>;
-  openMail(): Promise<void>;
+  openMail(waitForView?: boolean): Promise<void>;
   closeMail(): Promise<void>;
   openExternalLink(url: string): Promise<void>;
   getPreferences(): Promise<Preferences>;
@@ -65,8 +65,8 @@ export const tauriBridge: AppBridge = {
   closeSettings() {
     return invoke<void>('close_settings');
   },
-  openMail() {
-    return invoke<void>('open_mail');
+  openMail(waitForView = false) {
+    return invoke<void>('open_mail', { waitForView });
   },
   closeMail() {
     return invoke<void>('close_mail');

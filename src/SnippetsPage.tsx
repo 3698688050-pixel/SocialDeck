@@ -210,6 +210,10 @@ interface SnippetsPageProps {
   onClose: () => void;
 }
 
+function matchesSearch(title: string, content: string, needle: string) {
+  return title.toLocaleLowerCase().includes(needle) || content.toLocaleLowerCase().includes(needle);
+}
+
 function validateEditor(title: string, content: string): Key | undefined {
   const trimmed = title.trim();
   if (!trimmed) return 'titleRequired';
@@ -227,6 +231,7 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
   const [loadError, setLoadError] = useState(false);
   const [reloadRevision, setReloadRevision] = useState(0);
   const [busy, setBusy] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState<Notice>({ tone: 'idle' });
   const [copiedId, setCopiedId] = useState<string>();
@@ -347,16 +352,14 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
     setBusy(true);
     try {
       const next = await bridge.snippets(workspaceId, action);
-      const saved = next.snippets.find((snippet) =>
-        currentDialog.kind === 'edit' ? snippet.id === currentDialog.snippet.id : snippet.title === normalizedTitle,
-      );
+      if (!matchesSearch(normalizedTitle, content, query.trim().toLocaleLowerCase())) setQuery('');
       setState(next);
       setDialog(undefined);
       setCopiedId(undefined);
       setNotice({
         tone: 'success',
         key: currentDialog.kind === 'create' ? 'created' : 'updated',
-        vars: { title: saved?.title ?? normalizedTitle },
+        vars: { title: normalizedTitle },
       });
     } catch (error) {
       setDialogError(error === 'snippet_limit' ? 'limitReached' : 'saveFailed');
@@ -404,15 +407,10 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return snippets;
-    return snippets.filter(
-      (snippet) =>
-        snippet.title.toLocaleLowerCase().includes(needle) ||
-        snippet.content.toLocaleLowerCase().includes(needle),
-    );
+    return snippets.filter(({ title, content }) => matchesSearch(title, content, needle));
   }, [snippets, query]);
 
   const workspaceName = state?.workspaceName ?? '…';
-  const hasSnippets = !loading && !loadError && Boolean(state) && snippets.length > 0;
 
   return (
     <main className="settings-page snippets-page" aria-labelledby="snippets-title">
@@ -454,6 +452,7 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
                 {tr('searchLabel')}
               </label>
               <input
+                ref={searchRef}
                 id="snippet-search"
                 data-snippets="search"
                 type="search"
@@ -473,7 +472,7 @@ export function SnippetsPage({ bridge, workspaceId, ui, closing, onBusyChange, o
                   data-snippets="clear"
                   aria-label={tr('clearSearch')}
                   disabled={busy || closing}
-                  onClick={() => setQuery('')}
+                  onClick={() => { setQuery(''); searchRef.current?.focus(); }}
                 >
                   <CloseIcon size={14} />
                 </button>

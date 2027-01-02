@@ -9,7 +9,7 @@ import {
   type NotificationEvent,
   type RemoteMessageId,
 } from './mail';
-import { SITE_NAMES, SITE_ORDER, type SiteId, type WorkspaceId } from './model';
+import { SITE_NAMES, SOCIAL_ORDER, type SiteId, type WorkspaceId } from './model';
 import type { LinkState, NotificationAction, NotificationStatus, Source } from './notifications';
 import './notification-center.css';
 
@@ -315,10 +315,10 @@ export interface NotificationCenterPageProps {
   capabilities: Record<string, MailCapabilities | undefined>;
   links: Record<string, LinkState>;
   mutedSources: Source[];
-  onToggleRead: (eventId: string, unread: boolean) => void;
+  onToggleRead: (eventIds: string[], unread: boolean) => void;
   onToggleMute?: (source: Source) => void;
   onSetSourceMuted?: (source: Source, muted: boolean) => void;
-  onDismiss: (eventId: string) => void;
+  onDismiss: (eventIds: string[]) => void;
   onOpenSite: (site: SiteId) => void;
   onOpenMail?: (accountId?: string, remoteId?: RemoteMessageId) => void;
   onMailAction?: (
@@ -338,20 +338,12 @@ function eventSource(event: NotificationEvent): Source {
   return 'application';
 }
 
-function formatTime(ms: number, ui: ResolvedUi): string {
-  if (!Number.isFinite(ms) || ms <= 0) return '';
-  try {
-    const locale = ui === 'en' ? 'en-US' : ui === 'zhHant' ? 'zh-TW' : 'zh-CN';
-    return new Intl.DateTimeFormat(locale, {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(new Date(ms));
-  } catch {
-    return new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
-  }
+function timeFormatter(ui: ResolvedUi) {
+  const locale = ui === 'en' ? 'en-US' : ui === 'zhHant' ? 'zh-TW' : 'zh-CN';
+  const formatter = new Intl.DateTimeFormat(locale, {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+  return (ms: number) => ms > 0 && Number.isFinite(new Date(ms).getTime()) ? formatter.format(ms) : '';
 }
 
 export function NotificationCenterPage({
@@ -376,6 +368,7 @@ export function NotificationCenterPage({
   feedback,
 }: NotificationCenterPageProps) {
   const c = COPY[ui];
+  const formatTime = useMemo(() => timeFormatter(ui), [ui]);
   const [sourceFilter, setSourceFilter] = useState<'all' | Source>('all');
   const [accountFilter, setAccountFilter] = useState<'all' | string>('all');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
@@ -451,8 +444,8 @@ export function NotificationCenterPage({
     [selectedIds, filteredMap],
   );
 
-  const allSelected =
-    filtered.length > 0 && filtered.every((event) => visibleSelectedIds.includes(event.id));
+  const selected = useMemo(() => new Set(visibleSelectedIds), [visibleSelectedIds]);
+  const allSelected = filtered.length > 0 && selected.size === filtered.length;
 
   function canRunMailAction(event: NotificationEvent, action: DestructiveMailAction): boolean {
     if (event.origin.source !== 'mail') return false;
@@ -462,43 +455,22 @@ export function NotificationCenterPage({
     return canManageMail(event, account, caps, action);
   }
 
-  const anyVisibleCanMove = useMemo(
-    () => filtered.some((event) => canRunMailAction(event, 'moveMessages')),
-    [filtered, accountMap, capabilities],
-  );
-  const anyVisibleCanArchive = useMemo(
-    () => filtered.some((event) => canRunMailAction(event, 'archiveMessages')),
-    [filtered, accountMap, capabilities],
-  );
-  const anyVisibleCanDelete = useMemo(
-    () => filtered.some((event) => canRunMailAction(event, 'deleteMessages')),
-    [filtered, accountMap, capabilities],
-  );
+  function mailSelection(action: DestructiveMailAction) {
+    const allowed = filtered.filter(event => canRunMailAction(event, action));
+    return [allowed.length > 0, allowed.filter(event => selected.has(event.id)).map(event => event.id)] as const;
+  }
+  const [anyVisibleCanMove, eligibleMoveIds] = mailSelection('moveMessages');
+  const [anyVisibleCanArchive, eligibleArchiveIds] = mailSelection('archiveMessages');
+  const [anyVisibleCanDelete, eligibleDeleteIds] = mailSelection('deleteMessages');
 
-  const eligibleMoveIds = useMemo(
-    () =>
-      visibleSelectedIds.filter((id) => {
-        const ev = filteredMap.get(id);
-        return ev ? canRunMailAction(ev, 'moveMessages') : false;
-      }),
-    [visibleSelectedIds, filteredMap, accountMap, capabilities],
-  );
-  const eligibleArchiveIds = useMemo(
-    () =>
-      visibleSelectedIds.filter((id) => {
-        const ev = filteredMap.get(id);
-        return ev ? canRunMailAction(ev, 'archiveMessages') : false;
-      }),
-    [visibleSelectedIds, filteredMap, accountMap, capabilities],
-  );
-  const eligibleDeleteIds = useMemo(
-    () =>
-      visibleSelectedIds.filter((id) => {
-        const ev = filteredMap.get(id);
-        return ev ? canRunMailAction(ev, 'deleteMessages') : false;
-      }),
-    [visibleSelectedIds, filteredMap, accountMap, capabilities],
-  );
+  // Never silently shrink or retarget a confirmation after a refresh or filter change.
+  const stale = pendingMail?.ids.some(id => {
+    const event = filteredMap.get(id);
+    return !event || !canRunMailAction(event, pendingMail.action);
+  });
+  useEffect(() => {
+    if (stale) setPendingMail(null);
+  }, [stale]);
 
   function toggleSelectAll() {
     setSelectedIds(allSelected ? [] : filtered.map((event) => event.id));
@@ -522,7 +494,7 @@ export function NotificationCenterPage({
   }
 
   function runBatchRead(unread: boolean) {
-    for (const id of visibleSelectedIds) onToggleRead(id, unread);
+    onToggleRead(visibleSelectedIds, unread);
   }
 
   function runBatchMute() {
@@ -539,8 +511,8 @@ export function NotificationCenterPage({
   }
 
   function runBatchDismiss() {
-    for (const id of visibleSelectedIds) onDismiss(id);
-    setSelectedIds((prev) => prev.filter((id) => !visibleSelectedIds.includes(id)));
+    onDismiss(visibleSelectedIds);
+    setSelectedIds((prev) => prev.filter((id) => !selected.has(id)));
   }
 
   function openMailConfirm(action: DestructiveMailAction, ids: string[]) {
@@ -552,7 +524,7 @@ export function NotificationCenterPage({
   }
 
   function confirmMailAction() {
-    if (!pendingMail) return;
+    if (!pendingMail || stale) return;
     const folder = pendingMail.action === 'moveMessages' ? targetFolder.trim() : undefined;
     if (pendingMail.action === 'moveMessages' && !folder) return;
     for (const id of pendingMail.ids) {
@@ -641,7 +613,7 @@ export function NotificationCenterPage({
           className="nc-dialog"
           aria-label={c.resolveConflict}
           onKeyDown={(event) => {
-            event.key === 'Escape' && (event.preventDefault(), setPendingConflictAccount(null));
+            event.key === 'Escape' && !event.nativeEvent.isComposing && (event.preventDefault(), setPendingConflictAccount(null));
           }}
         >
           <p>{c.confirmConflictPrompt}</p>
@@ -672,7 +644,7 @@ export function NotificationCenterPage({
             <option value="all">{c.allSources}</option>
             <option value="mail">{c.mail}</option>
             <option value="application">{c.application}</option>
-            {SITE_ORDER.map((site) => (
+            {SOCIAL_ORDER.map((site) => (
               <option key={site} value={site}>
                 {SITE_NAMES[site]}
               </option>
@@ -808,13 +780,13 @@ export function NotificationCenterPage({
         </div>
       )}
 
-      {pendingMail && (
+      {pendingMail && !stale && (
         <div
           role="dialog"
           className="nc-dialog"
           aria-label={c.confirm}
           onKeyDown={(event) => {
-            event.key === 'Escape' && (event.preventDefault(), setPendingMail(null));
+            event.key === 'Escape' && !event.nativeEvent.isComposing && (event.preventDefault(), setPendingMail(null));
           }}
         >
           <p>{confirmPromptText}</p>
@@ -868,7 +840,7 @@ export function NotificationCenterPage({
             const canDelete = account
               ? canManageMail(event, account, caps, 'deleteMessages')
               : false;
-            const formattedTime = formatTime(event.occurredAtMs, ui);
+            const formattedTime = formatTime(event.occurredAtMs);
 
             return (
               <li key={event.id} className={`nc-item${event.unread ? ' unread' : ''}`}>
@@ -876,7 +848,7 @@ export function NotificationCenterPage({
                   <input
                     type="checkbox"
                     aria-label={`select-${event.id}`}
-                    checked={visibleSelectedIds.includes(event.id)}
+                    checked={selected.has(event.id)}
                     onChange={() => toggleSelect(event.id)}
                   />
                   <span className="nc-badge">{sourceLabel(src)}</span>
@@ -892,13 +864,13 @@ export function NotificationCenterPage({
                 <div className="nc-item-title">{event.title || c.kinds[event.kind]}</div>
                 {event.sender && <div className="nc-item-sender">{event.sender}</div>}
                 <div className="nc-item-actions">
-                  <button type="button" onClick={() => onToggleRead(event.id, !event.unread)}>
+                  <button type="button" onClick={() => onToggleRead([event.id], !event.unread)}>
                     {event.unread ? c.markRead : c.markUnread}
                   </button>
                   <button type="button" onClick={() => setSourceMuted(src, !sourceMuted)}>
                     {sourceMuted ? c.unmuteSource : c.muteSource}
                   </button>
-                  <button type="button" onClick={() => onDismiss(event.id)}>
+                  <button type="button" onClick={() => onDismiss([event.id])}>
                     {c.dismiss}
                   </button>
                   {event.origin.source === 'social' && (
@@ -983,8 +955,11 @@ export function NotificationCenterOverlay({
   const [status, setStatus] = useState<NotificationStatus | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const version = useRef(0);
+  const pending = useRef(false);
 
   async function run(action: NotificationAction) {
+    if (action.kind === 'listEvents' && pending.current) return;
+    pending.current = true;
     const rev = ++version.current;
     try {
       const next = await bridge.notifications(workspaceId, action);
@@ -995,16 +970,22 @@ export function NotificationCenterOverlay({
       if (rev === version.current) {
         setFeedback(c.loadError);
       }
+    } finally {
+      if (rev === version.current) pending.current = false;
     }
   }
 
   useEffect(() => {
-    void run({ kind: 'listEvents' });
-    const timer = window.setInterval(() => {
-      void run({ kind: 'listEvents' });
-    }, 5000);
+    const refresh = () => {
+      if (!document.hidden) void run({ kind: 'listEvents' });
+    };
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    const timer = window.setInterval(refresh, 5000);
     return () => {
       version.current += 1;
+      pending.current = false;
+      document.removeEventListener('visibilitychange', refresh);
       window.clearInterval(timer);
     };
   }, [bridge, workspaceId]);
@@ -1023,13 +1004,13 @@ export function NotificationCenterOverlay({
           links={status?.links ?? {}}
           mutedSources={status?.preferences.muted ?? []}
           feedback={feedback ?? (!status ? c.loading : null)}
-          onToggleRead={(eventId, unread) =>
-            void run({ kind: 'setEventsRead', eventIds: [eventId], unread })
+          onToggleRead={(eventIds, unread) =>
+            void run({ kind: 'setEventsRead', eventIds, unread })
           }
           onSetSourceMuted={(source, muted) =>
             void run({ kind: 'setSourceMuted', source, muted })
           }
-          onDismiss={(eventId) => void run({ kind: 'dismissEvents', eventIds: [eventId] })}
+          onDismiss={(eventIds) => void run({ kind: 'dismissEvents', eventIds })}
           onOpenSite={onOpenSite}
           onOpenMail={onOpenMail}
           onRefresh={() => void run({ kind: 'listEvents' })}

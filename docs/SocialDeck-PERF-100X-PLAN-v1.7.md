@@ -1,7 +1,7 @@
 # SocialDeck 极限性能、秒开与内存 −50% 架构优化方案（v1.7）
 
 > 生成日期：2026-12-22  
-> 仓库基线：`C:\Users\Admin\Documents\SocialDeck`（分支 `feature/v1.6-extreme-perf`，HEAD `0c39538`，含工作区未提交的 `gmail-ab` 相关改动）  
+> 仓库基线：`%USERPROFILE%\Documents\SocialDeck`（分支 `feature/v1.6-extreme-perf`，HEAD `0c39538`，含工作区未提交的 `gmail-ab` 相关改动）<br>
 > 文档性质：**只读源码审计 + 架构优化方案（未修改任何业务代码）**  
 > 数据口径：本文区分 **[已实测]**（来自仓库内 JSON/文档记录）、**[代码证据]**（来自具体源码文件与行号）与 **[工程推算]**（未实施前预估，落地后必须以同负载实测为准）。
 
@@ -25,52 +25,52 @@
 
 ### B1. 【P0｜新发现】单次切站串行触发 3–4 次 `run_on_main_thread` 同步往返（RTT）
 - **[代码证据]**：
-  - [manager.rs:392-408](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/manager.rs#L392-L408)：`Manager::layout()` 每次切站都向 UI 线程投递闭包并同步 `rx.recv()` 读取 `is_minimized` / `inner_size` / `scale_factor`。
-  - [panes.rs:109](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/manager/panes.rs#L109) 调用 `self.layout()`（第 1 次 RTT）。
-  - [panes.rs:118-120](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/manager/panes.rs#L118-L120) → [manager.rs:53-61](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/manager.rs#L53-L61)：`tab.foreground()` 调 `memory::resume()`（开挂起时第 2 次 RTT）和 `memory::target(&tab.view, false)`（切回隐藏 >2s 站点必发，同步 `rx.recv_timeout(2s)`，第 3 次 RTT）。
-  - [panes.rs:141](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/manager/panes.rs#L141)：Gmail 切回同理单独发一次 `memory::target(&webmail.view, false)` 同步 RTT。
-  - [panes.rs:203-226](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/manager/panes.rs#L203-L226)：`place()` 主体再发第 4 次 `run_on_main_thread` + 同步 `rx.recv()` 执行 `mode.apply()` + `position()` + `set_focus()`。
+  - [manager.rs:392-408](../src-tauri/src/manager.rs#L392-L408)：`Manager::layout()` 每次切站都向 UI 线程投递闭包并同步 `rx.recv()` 读取 `is_minimized` / `inner_size` / `scale_factor`。
+  - [panes.rs:109](../src-tauri/src/manager/panes.rs#L109) 调用 `self.layout()`（第 1 次 RTT）。
+  - [panes.rs:118-120](../src-tauri/src/manager/panes.rs#L118-L120) → [manager.rs:53-61](../src-tauri/src/manager.rs#L53-L61)：`tab.foreground()` 调 `memory::resume()`（开挂起时第 2 次 RTT）和 `memory::target(&tab.view, false)`（切回隐藏 >2s 站点必发，同步 `rx.recv_timeout(2s)`，第 3 次 RTT）。
+  - [panes.rs:141](../src-tauri/src/manager/panes.rs#L141)：Gmail 切回同理单独发一次 `memory::target(&webmail.view, false)` 同步 RTT。
+  - [panes.rs:203-226](../src-tauri/src/manager/panes.rs#L203-L226)：`place()` 主体再发第 4 次 `run_on_main_thread` + 同步 `rx.recv()` 执行 `mode.apply()` + `position()` + `set_focus()`。
 - **影响**：重型页面（Gmail/WhatsApp/X）正占用 UI 消息泵时，切站需要连续排队 3–4 次，延迟被放大 3–4 倍。
 
 ### B2. 【P0｜核心误区纠正】“Tauri 未暴露 `profile_name` 无法共享 Environment”其实可以绕过
 - **[代码证据]**：
-  - [Cargo.toml:11](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/Cargo.toml#L11) 已直接引入 `webview2-com = "=0.39.1"`。
-  - [tauri.conf.json:11](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/tauri.conf.json#L11) 的 `local-shell` capability 仅绑定 `["shell"]`，第三方社交站与 Gmail **不使用任何 Tauri IPC / `custom-protocol`**。
-  - [manager.rs:437-467](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/manager.rs#L437-L467) 和 [manager.rs:810-838](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/manager.rs#L810-L838) 却仍经由 `tauri::WebviewBuilder::data_directory()` 创建站点和邮箱视图，导致每站拉起一套独立 Browser/GPU/Network/Utility 进程树（共 **31–37 个进程**）。
+  - [Cargo.toml:11](../src-tauri/Cargo.toml#L11) 已直接引入 `webview2-com = "=0.39.1"`。
+  - [tauri.conf.json:11](../src-tauri/tauri.conf.json#L11) 的 `local-shell` capability 仅绑定 `["shell"]`，第三方社交站与 Gmail **不使用任何 Tauri IPC / `custom-protocol`**。
+  - [manager.rs:437-467](../src-tauri/src/manager.rs#L437-L467) 和 [manager.rs:810-838](../src-tauri/src/manager.rs#L810-L838) 却仍经由 `tauri::WebviewBuilder::data_directory()` 创建站点和邮箱视图，导致每站拉起一套独立 Browser/GPU/Network/Utility 进程树（共 **31–37 个进程**）。
 - **结论**：无需修改 Tauri/wry 源码！直接用 `webview2-com` 调用 `CreateCoreWebView2EnvironmentWithOptions`（单例 `ICoreWebView2Environment10`）+ `CreateCoreWebView2ControllerOptions`（`SetProfileName`）+ `CreateCoreWebView2ControllerWithOptions` 挂载到 `host.hwnd()` 即可。同时还能消除 `manager.rs:444-458` 与 `native.rs:257-300` 的双重回调封装。
 
 ### B3. 【P0｜新发现】`transition.rs` 液态玻璃逐像素打包 + 4.56 MB/帧 CPU 写入
 - **[代码证据]**：
-  - [transition.rs:133-160, 488-558](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/transition.rs#L488-L558)：`SheenLut` 拆分存储 4 个 `Vec<u32>`（`r/g/b/a`），每行像素循环内做 4 次带边界检查的切片索引 + 移位/按位或打包 `pack(lut.r[d], lut.g[d], lut.b[d], lut.a[d])`。
-  - [transition.rs:359-415](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/transition.rs#L359-L415)：`1328×900` 客户区约 119.5 万像素（**4.56 MB/帧**），按 `LIQUID_TIMER_MS=28`（~36 fps）计算，持续 **~163 MB/s** 的 CPU 写入与 GDI `UpdateLayeredWindow` 提交，全部压在 UI 主线程上。
-  - [panes.rs:180](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/manager/panes.rs#L180) 与 [transition.rs:63-103](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/transition.rs#L63-L103)：**每次切站**都重复调用 `std::env::var`、`SystemParametersInfoW`、`RegGetValueW` 注册表查询。
+  - [transition.rs:133-160, 488-558](../src-tauri/src/transition.rs#L488-L558)：`SheenLut` 拆分存储 4 个 `Vec<u32>`（`r/g/b/a`），每行像素循环内做 4 次带边界检查的切片索引 + 移位/按位或打包 `pack(lut.r[d], lut.g[d], lut.b[d], lut.a[d])`。
+  - [transition.rs:359-415](../src-tauri/src/transition.rs#L359-L415)：`1328×900` 客户区约 119.5 万像素（**4.56 MB/帧**），按 `LIQUID_TIMER_MS=28`（~36 fps）计算，持续 **~163 MB/s** 的 CPU 写入与 GDI `UpdateLayeredWindow` 提交，全部压在 UI 主线程上。
+  - [panes.rs:180](../src-tauri/src/manager/panes.rs#L180) 与 [transition.rs:63-103](../src-tauri/src/transition.rs#L63-L103)：**每次切站**都重复调用 `std::env::var`、`SystemParametersInfoW`、`RegGetValueW` 注册表查询。
 
 ### B4. 【P0｜新发现】`shell` 强制软件渲染却开启了高开销 CSS `backdrop-filter: blur`
 - **[代码证据]**：
-  - [memory.rs:34-36](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/memory.rs#L34-L36)：`shell_args()` 强制传入 `--disable-gpu`。
-  - [rail.css:379](file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L379)：`.rail-capsule` 使用 `backdrop-filter: blur(20px) saturate(175%)`。
-  - [browser-deck.css:164](file:///C:/Users/Admin/Documents/SocialDeck/src/browser-deck.css#L164)：使用 `backdrop-filter: blur(18px) saturate(165%)`。
+  - [memory.rs:34-36](../src-tauri/src/memory.rs#L34-L36)：`shell_args()` 强制传入 `--disable-gpu`。
+  - [rail.css:379](../src/rail.css#L379)：`.rail-capsule` 使用 `backdrop-filter: blur(20px) saturate(175%)`。
+  - [browser-deck.css:164](../src/browser-deck.css#L164)：使用 `backdrop-filter: blur(18px) saturate(165%)`。
 - **影响**：无 GPU 合成的软件 Chromium（SwiftShader/Skia CPU）上，`blur(20px)` 高斯卷积 + `saturate` 在每次胶囊滑动或顶栏重绘时消耗大量 CPU，是侧栏掉帧与冷启慢的隐形推手。
 
 ### B5. 【P1｜冷盘实测占 76%】`preflight` 同步磁盘探测与 `.probe-<uuid>` 临时文件写入
-- **[已实测]**：[perf-extreme-final2.json](file:///C:/Users/Admin/Documents/SocialDeck/.build/perf-extreme-final2.json) 中 **`preflight_done_ms=1376`** / `shell_ms=1813`（占冷盘启动 **76%**）；热盘下仍稳定耗时 **`66–69 ms`**。
+- **[已实测]**：[perf-extreme-final2.json](../.build/perf-extreme-final2.json) 中 **`preflight_done_ms=1376`** / `shell_ms=1813`（占冷盘启动 **76%**）；热盘下仍稳定耗时 **`66–69 ms`**。
 - **[代码证据]**：
-  - [lib.rs:452-474](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/lib.rs#L452-L474)：启动主线程串行执行 `Instance::claim`（内含 `create_dir_all` + `identify` + `writable` 临时文件探测）、3 次 `.exists()`、`storage::preflight`（再次 `identify` + 逐级目录打开 + **第二次** `.probe-<uuid>` 创建/删除 + 遍历 `Site::ALL` 每个目录 `symlink_metadata`/`identify`）、`Index::open`、`SettingsStore::open`。
-  - [settings.rs:72-88, 113-119](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/settings.rs#L72-L119)：`SettingsStore::open` 打开时对同一 `settings.json` 执行多次 `fs::read_to_string` 与 `serde_json::from_str`（先解析为 `Preferences`，再解析为 `serde_json::Value`）。
+  - [lib.rs:452-474](../src-tauri/src/lib.rs#L452-L474)：启动主线程串行执行 `Instance::claim`（内含 `create_dir_all` + `identify` + `writable` 临时文件探测）、3 次 `.exists()`、`storage::preflight`（再次 `identify` + 逐级目录打开 + **第二次** `.probe-<uuid>` 创建/删除 + 遍历 `Site::ALL` 每个目录 `symlink_metadata`/`identify`）、`Index::open`、`SettingsStore::open`。
+  - [settings.rs:72-88, 113-119](../src-tauri/src/settings.rs#L72-L119)：`SettingsStore::open` 打开时对同一 `settings.json` 执行多次 `fs::read_to_string` 与 `serde_json::from_str`（先解析为 `Preferences`，再解析为 `serde_json::Value`）。
   - Windows Defender 实时防护会对 `.probe-<uuid>` 这类新建可执行目录/数据目录临时文件做额外拦截检查，冷盘下极易抖动到 1 秒以上。
 
 ### B6. 【P1】SQLite 每次打开跑全表校验，且未启用 WAL / 读性能 PRAGMA
 - **[代码证据]**：
-  - [mail_client/index.rs:61-102](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/mail_client/index.rs#L61-L102)：每次打开执行 `PRAGMA foreign_key_check` + **`PRAGMA quick_check`（全库 B-Tree 扫描）** + 8 次 `db.prepare` 验证。
-  - [migrations/mail/001.sql](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/migrations/mail/001.sql) 与 `index.rs` 均未配置 `PRAGMA journal_mode=WAL`、`synchronous=NORMAL`、`cache_size`、`mmap_size`。邮件量增长后会导致通知中心/邮件工作台初始化与写入阻塞。
+  - [mail_client/index.rs:61-102](../src-tauri/src/mail_client/index.rs#L61-L102)：每次打开执行 `PRAGMA foreign_key_check` + **`PRAGMA quick_check`（全库 B-Tree 扫描）** + 8 次 `db.prepare` 验证。
+  - [migrations/mail/001.sql](../src-tauri/migrations/mail/001.sql) 与 `index.rs` 均未配置 `PRAGMA journal_mode=WAL`、`synchronous=NORMAL`、`cache_size`、`mmap_size`。邮件量增长后会导致通知中心/邮件工作台初始化与写入阻塞。
 
 ### B7. 【P1】`TrySuspend` 静默吞错且调用顺序不佳
 - **[代码证据]**：
-  - [memory.rs:87-122](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/memory.rs#L87-L122)：`TrySuspendCompletedHandler` 回调未记录 `hr` 与 `success` 原因，外部无法区分“调用被拒”“被活跃连接阻止”还是“成功挂起但空页无变化”。
-  - [manager.rs:662-667](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/manager.rs#L662-L667)：在同一个 `MemoryStage::Trim` 阶段先调 `trim_hidden`（对整环境强清工作集 `K32EmptyWorkingSet`），紧接着再调 `suspend_hidden`。合理顺序应是：**先 `TrySuspend`（停止 JS/定时器）→ 等回调成功后再 `LOW` / `EmptyWorkingSet`**，防止刚清完就被未挂起的 JS 定时器重新换入缺页。
+  - [memory.rs:87-122](../src-tauri/src/memory.rs#L87-L122)：`TrySuspendCompletedHandler` 回调未记录 `hr` 与 `success` 原因，外部无法区分“调用被拒”“被活跃连接阻止”还是“成功挂起但空页无变化”。
+  - [manager.rs:662-667](../src-tauri/src/manager.rs#L662-L667)：在同一个 `MemoryStage::Trim` 阶段先调 `trim_hidden`（对整环境强清工作集 `K32EmptyWorkingSet`），紧接着再调 `suspend_hidden`。合理顺序应是：**先 `TrySuspend`（停止 JS/定时器）→ 等回调成功后再 `LOW` / `EmptyWorkingSet`**，防止刚清完就被未挂起的 JS 定时器重新换入缺页。
 
 ### B8. 【P1】Release 编译配置未开启极限优化
-- **[代码证据]**：[Cargo.toml:34-36](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/Cargo.toml#L34-L36)：
+- **[代码证据]**：[Cargo.toml:34-36](../src-tauri/Cargo.toml#L34-L36)：
   ```toml
   [profile.release]
   strip = true
@@ -105,7 +105,7 @@
 4. **移除软件渲染 `shell` 的高开销 `backdrop-filter`**（解决 B4）：
    - 在 `src/rail.css:379` 与 `src/browser-deck.css:164` 用高质感半透明多层渐变 + 1px 内高光边框替代 `backdrop-filter: blur(20px) saturate(175%)`（或者仅在开启 GPU 时启用 `@supports` / class 开关）。
 5. **Release 编译参数优化**（解决 B8）：
-   - 在 [Cargo.toml](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/Cargo.toml#L34-L36) 启用：
+   - 在 [Cargo.toml](../src-tauri/Cargo.toml#L34-L36) 启用：
      ```toml
      [profile.release]
      opt-level = 3
@@ -128,7 +128,7 @@
      - 全局只创建一个 `ICoreWebView2Environment10`（唯一 `UserDataFolder = <root>\shared-env`，共享 **1 个 Browser 进程 + 1 个 GPU 进程 + 1 个 Network/Storage 进程**）。
      - 通过 `env.CreateCoreWebView2ControllerOptions()` 设置 `options.SetProfileName(profile_name)`（如 `ws_<workspace_id>_whatsapp`、`ws_<workspace_id>_gmail`），再调用 `env.CreateCoreWebView2ControllerWithOptions(host_hwnd, &options, handler)`。
      - **零运行时语言拦截**：在 Profile / Environment 级通过 `ICoreWebView2EnvironmentOptions::put_Language` 设置语言，尽量彻底移除 `AddWebResourceRequestedFilter`（或仅在有单站例外时对 `DOCUMENT` 挂钩，并用 `AtomicU8` 替代 `Mutex`）。
-     - **安全校验升级（零降级）**：升级 [native.rs:42](file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/native.rs#L42) `verified()`，在 `shared` 模式下同时校验：
+     - **安全校验升级（零降级）**：升级 [native.rs:42](../src-tauri/src/native.rs#L42) `verified()`，在 `shared` 模式下同时校验：
        1. `env.UserDataFolder()` 匹配预期 `Identity`（防联接/重解析点）。
        2. `core.cast::<ICoreWebView2_13>()?.Profile()?.ProfileName()` 严格匹配预期逻辑名。
        3. `Profile()?.ProfilePath()` 严格匹配且位于 `shared-env` 下、无重解析点。

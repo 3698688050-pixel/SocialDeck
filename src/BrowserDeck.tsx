@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { ArrowLeftIcon, ChevronDownIcon, RefreshIcon } from './icons';
 import { makeTranslator, type ResolvedUi } from './i18n';
 import { SITE_NAMES, SITE_ORDER, type DeckState, type DeckAction, type SiteId } from './model';
@@ -148,19 +148,15 @@ function DeckIcon({ name }: { name: 'home' | 'swap' | 'single' | 'split' }) {
   );
 }
 
-export function BrowserDeck({ deck, ui, busy, onAction }: Props) {
-  const text = labels[ui];
-  const t = makeTranslator(ui);
-  const [left, right] = deck.panes;
-  if (!left) return null;
-  const split = deck.split && !!right;
-  const divided = split && !deck.collapsed;
-  const active = split && deck.focus === 'right' ? right : left;
-  const navigation = (
+export function DeckNavigation({ busy, onAction, history, labelFor }: Pick<Props, 'busy' | 'onAction'> & {
+  history?: { canBack: boolean; canForward: boolean };
+  labelFor: (kind: typeof controls[number][0]) => string;
+}) {
+  return (
     <div className="deck-nav">
       {controls.map(([kind, shortcut, icon]) => {
-        const unavailable = (kind === 'back' && !active.canBack) || (kind === 'forward' && !active.canForward);
-        const label = `${text[kind]} · ${SITE_NAMES[active.site]}`;
+        const unavailable = (kind === 'back' && history?.canBack === false) || (kind === 'forward' && history?.canForward === false);
+        const label = labelFor(kind);
         const keys = shortcut.replace('Control', 'Ctrl').replace('ArrowLeft', '←').replace('ArrowRight', '→');
         return (
           <button key={kind} type="button" data-deck={kind} aria-keyshortcuts={shortcut}
@@ -170,6 +166,18 @@ export function BrowserDeck({ deck, ui, busy, onAction }: Props) {
       })}
     </div>
   );
+}
+
+export const BrowserDeck = memo(function BrowserDeck({ deck, ui, busy, onAction }: Props) {
+  const text = labels[ui];
+  const t = makeTranslator(ui);
+  const [left, right] = deck.panes;
+  if (!left) return null;
+  const split = deck.split && !!right;
+  const divided = split && !deck.collapsed;
+  const active = split && deck.focus === 'right' ? right : left;
+  const navigation = <DeckNavigation busy={busy} onAction={onAction} history={active}
+    labelFor={kind => `${text[kind]} · ${SITE_NAMES[active.site]}`} />;
   const layout = split ? (
     <div className="deck-layout">
       {(['swap', 'single'] as const).map((kind) => (
@@ -234,4 +242,4 @@ export function BrowserDeck({ deck, ui, busy, onAction }: Props) {
       {divided && <Divider deck={deck} ui={ui} busy={busy} onAction={onAction} />}
     </section>
   );
-}
+});

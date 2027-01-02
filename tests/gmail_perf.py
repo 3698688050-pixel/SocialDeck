@@ -109,19 +109,88 @@ def measure(exe, port, compact):
         return data
 
 
+def startup(exe, port, tmp, test_id):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('SOCIALDECK_')}
+    env.update(TEMP=tmp, TMP=tmp, SOCIALDECK_TEST_ID=test_id,
+               SOCIALDECK_ENV_MODE='shared', SOCIALDECK_LOCAL_PORT=str(port),
+               SOCIALDECK_GLASS_TRANSITION='liquid-glass',
+               SOCIALDECK_PERF=str(time.time_ns() // 1_000_000))
+    with subprocess.Popen([exe, 'startup-probe'], env=env, stdout=subprocess.PIPE, text=True) as app:
+        try:
+            output, _ = app.communicate(timeout=55)
+        except subprocess.TimeoutExpired:
+            app.kill()
+            raise
+        if app.returncode:
+            raise RuntimeError(f'probe exited with {app.returncode}: {output}')
+    data = {}
+    for line in output.splitlines():
+        if line.startswith('PERF '):
+            key, value = line[5:].split('=', 1)
+            data[key] = json.loads(value)
+    data['page_ms'] = data['first_site_completed_ms'] - data['first_site_nav_start_ms']
+    if len(data['preferences_ms']) != 30:
+        raise RuntimeError('incomplete IPC sample')
+    print('shell', data['shell_ms'], 'ready', data['first_site_completed_ms'],
+          'page', data['page_ms'], 'ipc', statistics.median(data['preferences_ms']), flush=True)
+    # Avoid measuring a second launch blocked by an exiting browser process.
+    start = time.monotonic()
+    children = [p for p in psutil.process_iter(['ppid', 'name'])
+                if p.info['ppid'] == app.pid and p.info['name'] == 'msedgewebview2.exe']
+    _, alive = psutil.wait_procs(children, timeout=15)
+    if alive:
+        raise RuntimeError('WebView2 cleanup timeout')
+    data['child_exit_ms'] = round((time.monotonic() - start) * 1000)
+    return data
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('exe', type=Path)
     parser.add_argument('report', type=Path)
     parser.add_argument('--runs', type=int, default=1)
+    parser.add_argument('--startup', action='store_true', help='shared first launch and reuse with 30 IPC requests each')
     parser.add_argument('--compact', action='store_true')
+    parser.add_argument('--sites', action='store_true', help='run the five-site PowerShell benchmark using the same loopback fixture')
+    parser.add_argument('--software', action='store_true', help='compare software rendering in the five-site test only')
     args = parser.parse_args()
+    if args.startup and (args.sites or args.compact or args.software or b'startup-probe' not in args.exe.read_bytes()):
+        parser.error('--startup requires a startup-probe smoke build and no other modes')
+    if args.software and not args.sites:
+        parser.error('--software requires --sites')
+    if args.sites and args.compact:
+        parser.error('--sites requires all five views to stay loaded')
     if b'MAIL cold_ms=' not in args.exe.read_bytes():
         parser.error('expected a Social Deck smoke build with the gmail-perf driver')
     if args.runs < 1 or args.report.suffix.lower() != '.json':
         parser.error('provide a positive run count and a JSON report path')
     with ThreadingHTTPServer(('127.0.0.1', 0), LocalPage) as httpd:
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        if args.startup:
+            runs = []
+            with tempfile.TemporaryDirectory(prefix='deck-startup-') as tmp:
+                for _ in range(args.runs):
+                    test_id = str(time.time_ns())
+                    pair = {}
+                    for phase in ('fresh', 'reuse'):
+                        pair[phase] = startup(args.exe.resolve(), httpd.server_port, tmp, test_id)
+                    runs.append(pair)
+                    args.report.write_text(json.dumps(runs, indent=2), encoding='utf-8')
+                httpd.shutdown()
+            raise SystemExit(0)
+        if args.sites:
+            env = {k: v for k, v in os.environ.items() if not k.startswith('SOCIALDECK_')}
+            env.update(SOCIALDECK_LOCAL_PORT=str(httpd.server_port),
+                       SOCIALDECK_GLASS_TRANSITION='liquid-glass',
+                       SOCIALDECK_ENV_MODE=os.environ.get('SOCIALDECK_ENV_MODE', 'isolated'))
+            if args.software:
+                env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--disable-gpu'
+            script = Path(__file__).with_name('performance.ps1')
+            result = subprocess.run(['pwsh', '-NoProfile', '-File', str(script), '-IncludeMuse',
+                                     '-Exe', str(args.exe.resolve()), '-Runs', str(args.runs),
+                                     '-ReportPath', str(args.report.resolve())], env=env)
+            httpd.shutdown()
+            raise SystemExit(result.returncode)
         runs = []
         for _ in range(args.runs):
             httpd.mail_loads = 0

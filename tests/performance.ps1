@@ -3,13 +3,16 @@ param(
     [ValidateRange(1,10)][int]$Runs=1,
     [int]$SampleProcess=0,
     [switch]$Extended,
+    [switch]$IncludeMuse,
     [switch]$MeasureRelease,
     [string]$ReportPath = '.build/perf-report.json'
 )
 $ErrorActionPreference='Stop'
+$siteCount = if ($IncludeMuse) { 5 } else { 4 }
+$lastSite = if ($IncludeMuse) { 'muse' } else { 'telegram' }
 function Test-AllReady([string]$ListText) {
     $items = @($ListText -split ',' | ForEach-Object { $_.Trim() })
-    return $items.Count -eq 4 -and (@($items | Where-Object { $_ -eq 'Some(Ready)' }).Count -eq 4)
+    return $items.Count -eq $siteCount -and (@($items | Where-Object { $_ -eq 'Some(Ready)' }).Count -eq $siteCount)
 }
 function Measure-SocialDeckTree([int]$RootId) {
     $ids = [Collections.Generic.HashSet[int]]::new()
@@ -42,6 +45,7 @@ foreach($iteration in 1..$Runs){
     if (Test-Path -LiteralPath $root) {throw 'Expected a new benchmark directory'}
     New-Item -ItemType Directory -Path $root | Out-Null
     $start.Environment['SOCIALDECK_TEST_ID']=$id
+    $start.Environment['SOCIALDECK_PERF_MUSE']=[string][int][bool]$IncludeMuse
     if ($MeasureRelease) { $start.Environment['SOCIALDECK_MEASURE_RELEASE']='1' }
     else { [void]$start.Environment.Remove('SOCIALDECK_MEASURE_RELEASE') }
     $afterRelease = $null
@@ -60,7 +64,7 @@ foreach($iteration in 1..$Runs){
             if ($null -eq $line.Result) {break}
             $lines.Add($line.Result)
             Write-Output $line.Result
-            if ($MeasureRelease -and $line.Result -eq 'PERF released=3') {
+            if ($MeasureRelease -and $line.Result -eq "PERF released=$($siteCount - 1)") {
                 Start-Sleep -Seconds 8
                 $sample = Measure-SocialDeckTree $app.Id
                 Write-Output "After release $sample"
@@ -76,6 +80,7 @@ foreach($iteration in 1..$Runs){
                 if ($Extended) { $delays+=30 }
                 foreach($delay in $delays) {
                     Start-Sleep -Seconds $delay
+                    if ($app.HasExited) { break }
                     # A helper process can exit while the two WMI queries are in flight.
                     $sample = $null
                     try { $sample=Measure-SocialDeckTree $app.Id }
@@ -98,15 +103,15 @@ foreach($iteration in 1..$Runs){
                         }
                     }
                 }
-                $app.StandardInput.WriteLine('done')
+                if (!$app.HasExited) { $app.StandardInput.WriteLine('done') }
             }
         }
         if (!$app.WaitForExit(12000)) { $failures.Add('Process did not exit within 12s') }
         else { $exitCode = $app.ExitCode; if ($exitCode -ne 0) { $failures.Add("Non-zero exit code: $exitCode") } }
         if (!$idle) { $failures.Add('Idle sampling stage was not reached') }
         $lastSitePath = Join-Path $root 'last-site'
-        if (!(Test-Path -LiteralPath $lastSitePath) -or [IO.File]::ReadAllText($lastSitePath).Trim() -ne 'telegram') {
-            $failures.Add('Selection was not persisted to last-site as telegram')
+        if (!(Test-Path -LiteralPath $lastSitePath) -or [IO.File]::ReadAllText($lastSitePath).Trim() -ne $lastSite) {
+            $failures.Add("Selection was not persisted to last-site as $lastSite")
         }
     } finally {
         if (!$app.HasExited){$app.Kill($true); $app.WaitForExit()}
@@ -141,6 +146,13 @@ foreach($iteration in 1..$Runs){
         $phasesRaw = $null
         $failures.Add('Missing PERF phases line')
     }
+    $nativeMetrics = $null
+    if ($joined -match '(?m)^PERF native_us median=(\d+) p95=(\d+) max=(\d+)$') {
+        $nativeMetrics = [pscustomobject]@{ median_us=[int64]$Matches[1]; p95_us=[int64]$Matches[2]; max_us=[int64]$Matches[3] }
+    }
+    if ($IncludeMuse -and !$nativeMetrics) {
+        $failures.Add('Missing native manager timings')
+    }
     $switchMetrics = $null
     if ($joined -match '(?m)^PERF n=(\d+) median_ms=([0-9.]+) p95_ms=([0-9.]+) max_ms=([0-9.]+) over_200=(\d+)$') {
         $switchMetrics = [pscustomobject]@{
@@ -170,7 +182,7 @@ foreach($iteration in 1..$Runs){
     $resumeValues = @()
     if ($joined -match '(?m)^PERF resume_ms=\[(.*?)\]$') {
         $resumeValues = @($Matches[1] -split ',' | ForEach-Object { [double]$_.Trim() })
-        if ($resumeValues.Count -ne 4) { $failures.Add("Expected 4 resume_ms samples, got $($resumeValues.Count)") }
+        if ($resumeValues.Count -ne $siteCount) { $failures.Add("Expected $siteCount resume_ms samples, got $($resumeValues.Count)") }
         elseif (@($resumeValues | Where-Object { $_ -gt 200 }).Count -gt 0) {
             $failures.Add("Resume latency exceeded 200 ms: [$($Matches[1])]")
         }
@@ -190,6 +202,7 @@ foreach($iteration in 1..$Runs){
         shell_ms = $shellMs
         phases = $phasesRaw
         switch = $switchMetrics
+        native = $nativeMetrics
         final_phases = $finalRaw
         resume_ms = $resumeValues
         memory_samples = @($memorySamples)
@@ -202,6 +215,8 @@ $overallPassed = (@($runReports | Where-Object { !$_.passed }).Count -eq 0)
 $report = [pscustomobject]@{
     timestamp = (Get-Date).ToString('o')
     exe = (Resolve-Path -LiteralPath $Exe).Path
+    sites = $siteCount
+    environment = if ($env:SOCIALDECK_ENV_MODE -eq "shared") { "shared" } else { "isolated" }
     runs_requested = $Runs
     extended = [bool]$Extended
     passed = $overallPassed

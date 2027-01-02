@@ -1,6 +1,6 @@
 [package]
 name = "socialdeck"
-version = "1.7.3"
+version = "1.7.4"
 edition = "2021"
 publish = false
 
@@ -41,7 +41,7 @@ codegen-units = 1
 [profile.dev]
 debug = 0
 
-# Tiny local patch: expose `set_next_profile_name` so shared WebView2 environments
+# Tiny local patch: expose `bind_profile` so shared WebView2 environments
 # can use per-workspace Named Profiles (tauri 2.12.7 does not surface wry's
 # `with_profile_name`). Default `SOCIALDECK_ENV_MODE=isolated` never uses it.
 [patch.crates-io]

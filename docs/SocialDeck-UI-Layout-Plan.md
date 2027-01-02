@@ -232,13 +232,13 @@
 
 | 位置 | 实际结果 | 预期结果 |
 | --- | --- | --- |
-| [新增话术的标题](<file:///C:/Users/Admin/Documents/SocialDeck/src/SnippetsPage.tsx#L291-L300>) | 编辑对话框消失，未保存草稿有丢失风险。 | 退出候选时保留编辑器、文字与焦点。 |
-| [新建空间的名称](<file:///C:/Users/Admin/Documents/SocialDeck/src/WorkspacePage.tsx#L87-L97>) | 创建对话框消失。 | 退出候选时保留空间名，不创建、不关闭。 |
-| [话术搜索](<file:///C:/Users/Admin/Documents/SocialDeck/src/SnippetsPage.tsx#L456-L467>) | 已确认的查询变为空字符串。 | 退出候选时保留查询和筛选结果。 |
+| [新增话术的标题](<../src/SnippetsPage.tsx#L291-L300>) | 编辑对话框消失，未保存草稿有丢失风险。 | 退出候选时保留编辑器、文字与焦点。 |
+| [新建空间的名称](<../src/WorkspacePage.tsx#L87-L97>) | 创建对话框消失。 | 退出候选时保留空间名，不创建、不关闭。 |
+| [话术搜索](<../src/SnippetsPage.tsx#L456-L467>) | 已确认的查询变为空字符串。 | 退出候选时保留查询和筛选结果。 |
 
-**复验重点**　参照[现有快捷键的组合输入保护](<file:///C:/Users/Admin/Documents/SocialDeck/src/App.tsx#L519-L525>)，验证组合输入期间不触发外层取消。组合结束后，普通 Esc 应继续关闭对话框并恢复焦点，或清空搜索。以上是 DOM 事件级结论，尚未在具体 Windows 输入法候选窗口中复现。
+**复验重点**　参照[现有快捷键的组合输入保护](<../src/App.tsx#L519-L525>)，验证组合输入期间不触发外层取消。组合结束后，普通 Esc 应继续关闭对话框并恢复焦点，或清空搜索。以上是 DOM 事件级结论，尚未在具体 Windows 输入法候选窗口中复现。
 
-**证据与边界**　[本次测试包](<file:///C:/Users/Admin/Documents/SocialDeck/.build/SocialDeck-UI-Test-20261223-0901.zip>)含临时 Vitest 用例、当前和基线的对照日志、窗口与玻璃专项日志。未取得完整前后截图、Windows 讲述人实听、不同物理显示器 DPI、200% 文本和 400% 页面缩放、默认 `liquid-glass` 以及真实 Gmail 账号的验收证据。本次没有登录或发送邮件。
+**证据与边界**　[本次测试包](<../.build/SocialDeck-UI-Test-20261223-0901.zip>)含临时 Vitest 用例、当前和基线的对照日志、窗口与玻璃专项日志。未取得完整前后截图、Windows 讲述人实听、不同物理显示器 DPI、200% 文本和 400% 页面缩放、默认 `liquid-glass` 以及真实 Gmail 账号的验收证据。本次没有登录或发送邮件。
 
 ## 附录 A　React 核心组件的取舍
 
@@ -296,63 +296,63 @@
 - **6 个其他地址**　React Native 概览、Copilot 错误、数据使用与共享、入口、贡献指南和人格原则。
 - **4 个帮助台地址**　获取帮助、自助服务、系统状态及团队介绍。
 
-[dark]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L55-L101>
-[light]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L154-L198>
-[themeSync]: <file:///C:/Users/Admin/Documents/SocialDeck/src/App.tsx#L402-L418>
-[icons]: <file:///C:/Users/Admin/Documents/SocialDeck/src/icons.tsx#L7-L110>
-[platform]: <file:///C:/Users/Admin/Documents/SocialDeck/src/App.tsx#L121-L136>
-[speed]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L49-L53>
-[reduce]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L1353-L1361>
-[transition]: <file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/transition.rs#L145-L153>
-[type]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L1-L16>
-[phase]: <file:///C:/Users/Admin/Documents/SocialDeck/src/App.tsx#L74-L119>
-[live]: <file:///C:/Users/Admin/Documents/SocialDeck/src/App.tsx#L269-L291>
-[searchColor]: <file:///C:/Users/Admin/Documents/SocialDeck/src/snippets.css#L81-L103>
-[editColor]: <file:///C:/Users/Admin/Documents/SocialDeck/src/snippets.css#L438-L471>
-[titleError]: <file:///C:/Users/Admin/Documents/SocialDeck/src/SnippetsPage.tsx#L640-L669>
-[bodyError]: <file:///C:/Users/Admin/Documents/SocialDeck/src/SnippetsPage.tsx#L671-L702>
-[autoSave]: <file:///C:/Users/Admin/Documents/SocialDeck/src/SettingsPage.tsx#L162-L180>
-[notificationDraft]: <file:///C:/Users/Admin/Documents/SocialDeck/src/NotificationSettings.tsx#L107-L154>
-[memoryConfirm]: <file:///C:/Users/Admin/Documents/SocialDeck/src/MemorySettings.tsx#L53-L74>
-[refresh]: <file:///C:/Users/Admin/Documents/SocialDeck/src/NotificationCenterPage.tsx#L1001-L1010>
-[handoff]: <file:///C:/Users/Admin/Documents/SocialDeck/src/NotificationCenterPage.tsx#L893-L923>
-[translator]: <file:///C:/Users/Admin/Documents/SocialDeck/src/i18n.ts#L567-L589>
-[workspaceFocus]: <file:///C:/Users/Admin/Documents/SocialDeck/src/WorkspacePage.tsx#L60-L97>
-[dividerInput]: <file:///C:/Users/Admin/Documents/SocialDeck/src/BrowserDeck.tsx#L62-L99>
-[shortcuts]: <file:///C:/Users/Admin/Documents/SocialDeck/src/App.tsx#L514-L536>
-[focus]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L229-L237>
-[forced]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L458-L460>
+[dark]: <../src/rail.css#L55-L101>
+[light]: <../src/rail.css#L154-L198>
+[themeSync]: <../src/App.tsx#L402-L418>
+[icons]: <../src/icons.tsx#L7-L110>
+[platform]: <../src/App.tsx#L121-L136>
+[speed]: <../src/rail.css#L49-L53>
+[reduce]: <../src/rail.css#L1353-L1361>
+[transition]: <../src-tauri/src/transition.rs#L145-L153>
+[type]: <../src/rail.css#L1-L16>
+[phase]: <../src/App.tsx#L74-L119>
+[live]: <../src/App.tsx#L269-L291>
+[searchColor]: <../src/snippets.css#L81-L103>
+[editColor]: <../src/snippets.css#L438-L471>
+[titleError]: <../src/SnippetsPage.tsx#L640-L669>
+[bodyError]: <../src/SnippetsPage.tsx#L671-L702>
+[autoSave]: <../src/SettingsPage.tsx#L162-L180>
+[notificationDraft]: <../src/NotificationSettings.tsx#L107-L154>
+[memoryConfirm]: <../src/MemorySettings.tsx#L53-L74>
+[refresh]: <../src/NotificationCenterPage.tsx#L1001-L1010>
+[handoff]: <../src/NotificationCenterPage.tsx#L893-L923>
+[translator]: <../src/i18n.ts#L567-L589>
+[workspaceFocus]: <../src/WorkspacePage.tsx#L60-L97>
+[dividerInput]: <../src/BrowserDeck.tsx#L62-L99>
+[shortcuts]: <../src/App.tsx#L514-L536>
+[focus]: <../src/rail.css#L229-L237>
+[forced]: <../src/rail.css#L458-L460>
 
-[linear]: <file:///C:/Users/Admin/Documents/SocialDeck/docs/UI-UPGRADE-LINEAR-PLAN.md#L21-L28>
-[tokens]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L18-L45>
-[container]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L748-L766>
-[overlay]: <file:///C:/Users/Admin/Documents/SocialDeck/src/NotificationCenterPage.tsx#L1012-L1016>
-[nc]: <file:///C:/Users/Admin/Documents/SocialDeck/src/notification-center.css#L1-L16>
-[host]: <file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/lib.rs#L488-L499>
-[narrow]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L2300-L2366>
-[short]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L1270-L1308>
-[shortRail]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L2275-L2298>
-[deckQuery]: <file:///C:/Users/Admin/Documents/SocialDeck/src/browser-deck.css#L285-L290>
-[rail]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L277-L294>
-[nativeRail]: <file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/model.rs#L104-L125>
-[deckCSS]: <file:///C:/Users/Admin/Documents/SocialDeck/src/browser-deck.css#L1-L38>
-[divider]: <file:///C:/Users/Admin/Documents/SocialDeck/src/BrowserDeck.tsx#L35-L49>
-[frame]: <file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/src/deck.rs#L147-L206>
-[gmail]: <file:///C:/Users/Admin/Documents/SocialDeck/src/App.tsx#L833-L877>
-[mailWeb]: <file:///C:/Users/Admin/Documents/SocialDeck/src/MailWorkspacePage.tsx#L854-L869>
-[mailOffset]: <file:///C:/Users/Admin/Documents/SocialDeck/src/MailWorkspacePage.tsx#L413>
-[mailBar]: <file:///C:/Users/Admin/Documents/SocialDeck/src/mail-workspace.css#L27-L46>
-[mailSub]: <file:///C:/Users/Admin/Documents/SocialDeck/src/mail-workspace.css#L137-L150>
-[cards]: <file:///C:/Users/Admin/Documents/SocialDeck/src/rail.css#L839-L863>
-[spaces]: <file:///C:/Users/Admin/Documents/SocialDeck/src/WorkspacePage.tsx#L239-L259>
-[snippets]: <file:///C:/Users/Admin/Documents/SocialDeck/src/SnippetsPage.tsx#L418-L451>
-[ncHeader]: <file:///C:/Users/Admin/Documents/SocialDeck/src/NotificationCenterPage.tsx#L582-L603>
-[shell]: <file:///C:/Users/Admin/Documents/SocialDeck/src/App.tsx#L807-L832>
-[controls]: <file:///C:/Users/Admin/Documents/SocialDeck/src/BrowserDeck.tsx#L134-L215>
-[mailGrid]: <file:///C:/Users/Admin/Documents/SocialDeck/src/mail-workspace.css#L332-L349>
-[accounts]: <file:///C:/Users/Admin/Documents/SocialDeck/src/notifications.css#L24-L36>
-[visual]: <file:///C:/Users/Admin/Documents/SocialDeck/docs/STAGE7-VISUAL-ACCEPTANCE-v1.6.md#L5-L19>
-[scripts]: <file:///C:/Users/Admin/Documents/SocialDeck/package.json#L6-L13>
-[fake]: <file:///C:/Users/Admin/Documents/SocialDeck/src/test/FakeBridge.ts>
-[windowTests]: <file:///C:/Users/Admin/Documents/SocialDeck/src-tauri/tests/window.rs#L13-L48>
-[modes]: <file:///C:/Users/Admin/Documents/SocialDeck/README.md#L7-L12>
+[linear]: <../docs/UI-UPGRADE-LINEAR-PLAN.md#L21-L28>
+[tokens]: <../src/rail.css#L18-L45>
+[container]: <../src/rail.css#L748-L766>
+[overlay]: <../src/NotificationCenterPage.tsx#L1012-L1016>
+[nc]: <../src/notification-center.css#L1-L16>
+[host]: <../src-tauri/src/lib.rs#L488-L499>
+[narrow]: <../src/rail.css#L2300-L2366>
+[short]: <../src/rail.css#L1270-L1308>
+[shortRail]: <../src/rail.css#L2275-L2298>
+[deckQuery]: <../src/browser-deck.css#L285-L290>
+[rail]: <../src/rail.css#L277-L294>
+[nativeRail]: <../src-tauri/src/model.rs#L104-L125>
+[deckCSS]: <../src/browser-deck.css#L1-L38>
+[divider]: <../src/BrowserDeck.tsx#L35-L49>
+[frame]: <../src-tauri/src/deck.rs#L147-L206>
+[gmail]: <../src/App.tsx#L833-L877>
+[mailWeb]: <../src/MailWorkspacePage.tsx#L854-L869>
+[mailOffset]: <../src/MailWorkspacePage.tsx#L413>
+[mailBar]: <../src/mail-workspace.css#L27-L46>
+[mailSub]: <../src/mail-workspace.css#L137-L150>
+[cards]: <../src/rail.css#L839-L863>
+[spaces]: <../src/WorkspacePage.tsx#L239-L259>
+[snippets]: <../src/SnippetsPage.tsx#L418-L451>
+[ncHeader]: <../src/NotificationCenterPage.tsx#L582-L603>
+[shell]: <../src/App.tsx#L807-L832>
+[controls]: <../src/BrowserDeck.tsx#L134-L215>
+[mailGrid]: <../src/mail-workspace.css#L332-L349>
+[accounts]: <../src/notifications.css#L24-L36>
+[visual]: <../docs/STAGE7-VISUAL-ACCEPTANCE-v1.6.md#L5-L19>
+[scripts]: <../package.json#L6-L13>
+[fake]: <../src/test/FakeBridge.ts>
+[windowTests]: <../src-tauri/tests/window.rs#L13-L48>
+[modes]: <../README.md#L7-L12>

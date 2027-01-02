@@ -1,3 +1,4 @@
+mod login;
 mod panes;
 mod spaces;
 use crate::{
@@ -251,11 +252,11 @@ pub(crate) struct Manager {
     pub deck: Deck,
     pub collapsed: bool,
     pub index: Index,
-    applied: std::collections::HashMap<WorkspaceId, [Option<&'static str>; 4]>,
+    applied: std::collections::HashMap<WorkspaceId, [Option<&'static str>; Site::COUNT]>,
     startup_languages: Languages,
     pub host: Host,
     pub shell: View,
-    pub tabs: [Option<Tab>; 4],
+    pub tabs: [Option<Tab>; Site::COUNT],
     pub active: Option<Site>,
     pub panel: Panel,
     root: PathBuf,
@@ -292,12 +293,14 @@ const GMAIL_HOME: &str = "https://mail.google.com/mail/";
 fn mail_entry_mode() -> &'static str {
     // Read once: this is consulted on every snapshot publish and every mail switch.
     static MODE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    MODE.get_or_init(|| match std::env::var("SOCIALDECK_MAIL_ENTRY_MODE").as_deref() {
-        Ok("workspace") => "workspace",
-        Ok("gmail-primary") => "gmail-primary",
-        _ if cfg!(feature = "smoke") => "workspace",
-        _ => "gmail-primary",
-    })
+    MODE.get_or_init(
+        || match std::env::var("SOCIALDECK_MAIL_ENTRY_MODE").as_deref() {
+            Ok("workspace") => "workspace",
+            Ok("gmail-primary") => "gmail-primary",
+            _ if cfg!(feature = "smoke") => "workspace",
+            _ => "gmail-primary",
+        },
+    )
 }
 
 pub(crate) fn allows_gmail_url(url: &tauri::Url) -> bool {
@@ -434,9 +437,11 @@ impl Manager {
             .map_err(|_| Phase::Storage)?;
         // Opt-in shared environment: one browser process group, one Named Profile
         // per workspace × site for cookie / storage isolation.
-        let shared = crate::shared_env::environment();
-        let shared_name =
-            crate::shared_env::profile_name(&format!("site:{}:{}", space.id.as_str(), site.label()));
+        let shared_name = crate::shared_env::profile_name(&format!(
+            "site:{}:{}",
+            space.id.as_str(),
+            site.label()
+        ));
         self.next_instance += 1;
         let instance = self.next_instance;
         let tx = self.control.tx.clone();
@@ -445,7 +450,13 @@ impl Manager {
             self.applied[&space.id][site as usize],
         ));
         let block = move |url: &tauri::Url| {
-            let host = url.host_str().unwrap_or("非网页链接").to_string();
+            let target = site.meta_link_target(url);
+            let host = target
+                .as_ref()
+                .unwrap_or(url)
+                .host_str()
+                .unwrap_or("非网页链接")
+                .to_string();
             let _ = tx.send(Event::Browser(
                 workspace.clone(),
                 site,
@@ -453,8 +464,15 @@ impl Manager {
                 Signal::Blocked(host),
             ));
         };
-        let popup = block.clone();
-        let dir = profile.path.clone();
+        let popup = login::handler(
+            self.host.app_handle().clone(),
+            site,
+            instance,
+            profile.id,
+            shared_name.clone(),
+            block.clone(),
+        );
+        let dir = crate::shared_env::directory(&profile);
         #[cfg(feature = "smoke")]
         let dir = if std::env::args().any(|a| a == "mismatch") {
             self.root.join("deliberate-mismatch")
@@ -462,52 +480,45 @@ impl Manager {
             dir
         };
         // Attach native completion callbacks before starting the first HTTPS request.
-        let builder = WebviewBuilder::new(
-            format!("{}-{instance}", site.label()),
-            WebviewUrl::External("about:blank".parse().unwrap()),
-        )
-        .data_directory(dir)
-        .additional_browser_args(memory::browser_args())
-        .focused(false)
-        .on_navigation(move |url| {
-            #[cfg(feature = "smoke")]
-            if std::env::args().any(|a| a == "mismatch") && url.scheme() != "about" {
-                std::process::exit(3);
-            }
-            let ok = site.allows(url);
-            if !ok {
-                block(url);
-            }
-            ok
-        })
-        .on_new_window(move |url, _| {
-            popup(&url);
-            NewWindowResponse::Deny
-        });
-        // In shared mode reuse the single environment; wry then skips creating a
-        // new browser/gpu/network process group for this view.
-        let builder = match shared.clone() {
-            Some(env) => builder.with_environment(env),
-            None => builder,
-        };
+        let label = format!("{}-{instance}", site.label());
+        let _binding = crate::shared_env::binding(&label, shared_name.as_deref());
+        let builder =
+            WebviewBuilder::new(label, WebviewUrl::External("about:blank".parse().unwrap()))
+                .data_directory(dir)
+                .additional_browser_args(memory::browser_args())
+                .focused(false)
+                .on_navigation(move |url| {
+                    #[cfg(feature = "smoke")]
+                    if std::env::args().any(|a| a == "mismatch") && url.scheme() != "about" {
+                        std::process::exit(3);
+                    }
+                    let ok = site.allows(url);
+                    if !ok {
+                        block(url);
+                    }
+                    ok
+                })
+                .on_new_window(popup);
         let x = self.host.inner_size().map_err(|_| Phase::Display)?.width as i32;
-        if shared.is_some() {
-            tauri_runtime_wry::set_next_profile_name(Some(shared_name.clone()));
-        }
-        let view = self
-            .host
-            .add_child(
-                builder,
-                PhysicalPosition::new(x, 0),
-                PhysicalSize::new(1u32, 1u32),
-            )
-            .map_err(|_| Phase::Display)?;
-        let verified = match shared.is_some() {
-            true => crate::shared_env::identity()
-                .is_some_and(|id| native::verified_shared(&view, id, &shared_name)),
-            false => native::verified(&view, profile.id, false),
+        let warmup = if self.startup_instance.is_none() && site == self.startup_site {
+            crate::shared_env::warm_if_new(&self.host, x)
+        } else {
+            None
         };
-        if !verified {
+        let created = self.host.add_child(
+            builder,
+            PhysicalPosition::new(x, 0),
+            PhysicalSize::new(1u32, 1u32),
+        );
+        if let Some(warmup) = warmup {
+            let _ = warmup.close();
+        }
+        let view = created.map_err(|_error| {
+            #[cfg(feature = "smoke")]
+            eprintln!("WebView creation failed for {site:?}: {_error}");
+            Phase::Display
+        })?;
+        if !crate::shared_env::verified(&view, profile.id, shared_name.as_deref(), false) {
             let _ = view.close();
             return Err(Phase::Storage);
         }
@@ -790,6 +801,25 @@ impl Manager {
         }
         Err("invalid_webmail_url")
     }
+    fn webmail_account(
+        &self,
+        workspace: &WorkspaceId,
+        account_id: &crate::mail::MailAccountId,
+    ) -> Result<crate::mail::MailAccount, &'static str> {
+        let scope = crate::mail::AccountScope {
+            workspace_id: workspace
+                .as_str()
+                .to_owned()
+                .try_into()
+                .map_err(|_| "stale_workspace")?,
+            account_id: account_id.clone(),
+        };
+        crate::mail_accounts::open_production_index(&self.root)
+            .and_then(|index| index.get_account(&scope))
+            .map_err(|_| "mail_action_failed")?
+            .ok_or("mail_action_failed")
+    }
+
     fn open_gmail(&mut self) -> Result<(), &'static str> {
         // Reuse the live document, including unsaved edits and navigation history.
         if self.embedded_webmail.as_ref().is_some_and(|w| {
@@ -837,7 +867,6 @@ impl Manager {
         self.close_embedded_webmail();
         let profile = crate::mail_accounts::webmail_profile(&self.root, scope)
             .map_err(|_| "webmail_storage")?;
-        let shared = crate::shared_env::environment();
         let shared_name = crate::shared_env::profile_name(&format!(
             "mail:{}:{}",
             scope.workspace_id.as_str(),
@@ -847,7 +876,9 @@ impl Manager {
         let instance = self.next_instance;
         let gmail_mode = mail_entry_mode() == "gmail-primary" && allows_gmail_url(&url);
         #[cfg(feature = "smoke")]
-        let url = if gmail_mode && std::env::args().any(|a| matches!(a.as_str(), "gmail-perf" | "gmail-theme")) {
+        let url = if gmail_mode
+            && std::env::args().any(|a| matches!(a.as_str(), "gmail-perf" | "gmail-theme"))
+        {
             crate::smoke::local_url(Site::X)
                 .unwrap()
                 .join("/gmail")
@@ -857,34 +888,30 @@ impl Manager {
         };
         let allowed_origin = url.origin();
         let allowed_scheme = url.scheme().to_owned();
-        let builder = WebviewBuilder::new(
-            format!("mail-web-{instance}"),
-            WebviewUrl::External("about:blank".parse().unwrap()),
-        )
-        .data_directory(profile.path.clone())
-        .additional_browser_args(memory::webmail_browser_args(gmail_mode))
-        .focused(false)
-        .on_navigation(move |target| {
-            target.scheme() == "about"
-                || (gmail_mode && allows_gmail_url(target))
-                || (target.scheme() == allowed_scheme
-                    && target.username().is_empty()
-                    && target.password().is_none()
-                    && target.origin() == allowed_origin)
-        })
-        .on_new_window(|_, _| NewWindowResponse::Deny);
-        let builder = match shared.clone() {
-            Some(env) => builder.with_environment(env),
-            None => builder,
-        };
+        let label = format!("mail-web-{instance}");
+        let _binding = crate::shared_env::binding(&label, shared_name.as_deref());
+        let builder =
+            WebviewBuilder::new(label, WebviewUrl::External("about:blank".parse().unwrap()))
+                .data_directory(crate::shared_env::directory(&profile))
+                .additional_browser_args(match shared_name {
+                    Some(_) => memory::browser_args(),
+                    None => memory::webmail_browser_args(gmail_mode),
+                })
+                .focused(false)
+                .on_navigation(move |target| {
+                    target.scheme() == "about"
+                        || (gmail_mode && allows_gmail_url(target))
+                        || (target.scheme() == allowed_scheme
+                            && target.username().is_empty()
+                            && target.password().is_none()
+                            && target.origin() == allowed_origin)
+                })
+                .on_new_window(|_, _| NewWindowResponse::Deny);
         let x = self
             .host
             .inner_size()
             .map_err(|_| "webmail_display_failed")?
             .width as i32;
-        if shared.is_some() {
-            tauri_runtime_wry::set_next_profile_name(Some(shared_name.clone()));
-        }
         let view = self
             .host
             .add_child(
@@ -893,12 +920,7 @@ impl Manager {
                 PhysicalSize::new(1u32, 1u32),
             )
             .map_err(|_| "webmail_window_failed")?;
-        let verified = match shared.is_some() {
-            true => crate::shared_env::identity()
-                .is_some_and(|id| native::verified_shared(&view, id, &shared_name)),
-            false => native::verified(&view, profile.id, false),
-        };
-        if !verified {
+        if !crate::shared_env::verified(&view, profile.id, shared_name.as_deref(), false) {
             let _ = view.close();
             return Err("webmail_storage");
         }
@@ -1079,9 +1101,13 @@ impl Manager {
                 Event::Select => {
                     let pending = self.control.pending.choice.lock().unwrap().take();
                     if let Some(choice) = pending {
+                        #[cfg(feature = "smoke")]
+                        let started = Instant::now();
                         if let Err(reason) = self.select(choice) {
                             self.issue = Some((choice.site, reason));
                         }
+                        #[cfg(feature = "smoke")]
+                        crate::smoke::record_switch(started.elapsed());
                     }
                 }
                 Event::RestorePeer(workspace, site, generation) => {
@@ -1174,7 +1200,7 @@ impl Manager {
                     self.update_gates();
                     self.maybe_mark_deferred_initialized();
                     if let Ok(status) = &mut result {
-                        for site in Site::ALL {
+                        for site in Site::SOCIAL {
                             if let Some(tab) = self.tab(site) {
                                 status.web[site as usize] = tab.gate.state();
                             }
@@ -1293,21 +1319,7 @@ impl Manager {
                                 if self.panel != Panel::Mail {
                                     return Err("mail_panel_required");
                                 }
-                                let ws: crate::mail::MailWorkspaceId = workspace
-                                    .as_str()
-                                    .to_owned()
-                                    .try_into()
-                                    .map_err(|_| "stale_workspace")?;
-                                let scope = crate::mail::AccountScope {
-                                    workspace_id: ws,
-                                    account_id: account_id.clone(),
-                                };
-                                let index = crate::mail_accounts::open_production_index(&self.root)
-                                    .map_err(|_| "mail_action_failed")?;
-                                let acc = index
-                                    .get_account(&scope)
-                                    .map_err(|_| "mail_action_failed")?
-                                    .ok_or("mail_action_failed")?;
+                                let acc = self.webmail_account(&workspace, &account_id)?;
                                 let crate::mail::MailConnection::Web { url: Some(raw) } =
                                     &acc.connection
                                 else {
@@ -1327,21 +1339,7 @@ impl Manager {
                         }
                         Action::DetachWebmail { account_id } => {
                             let result = (|| -> Result<mail_workspace::Response, &'static str> {
-                                let ws: crate::mail::MailWorkspaceId = workspace
-                                    .as_str()
-                                    .to_owned()
-                                    .try_into()
-                                    .map_err(|_| "stale_workspace")?;
-                                let scope = crate::mail::AccountScope {
-                                    workspace_id: ws,
-                                    account_id: account_id.clone(),
-                                };
-                                let index = crate::mail_accounts::open_production_index(&self.root)
-                                    .map_err(|_| "mail_action_failed")?;
-                                let acc = index
-                                    .get_account(&scope)
-                                    .map_err(|_| "mail_action_failed")?
-                                    .ok_or("mail_action_failed")?;
+                                let acc = self.webmail_account(&workspace, &account_id)?;
                                 let crate::mail::MailConnection::Web { url: Some(raw) } =
                                     &acc.connection
                                 else {

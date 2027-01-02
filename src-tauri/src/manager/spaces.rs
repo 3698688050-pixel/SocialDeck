@@ -104,7 +104,7 @@ impl Manager {
                     for space in &next.spaces {
                         self.applied
                             .entry(space.id.clone())
-                            .or_insert([self.startup_languages.header(None); 4]);
+                            .or_insert([self.startup_languages.header(None); Site::COUNT]);
                     }
                     self.index = next.clone();
                 }

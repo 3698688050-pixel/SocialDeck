@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
+import { NOTIFICATION_SOURCES } from './notifications';
 import type { AppBridge } from './bridge';
 import type { ResolvedUi } from './i18n';
-import { SITE_NAMES, SITE_ORDER, type SiteId } from './model';
+import { SITE_NAMES, type SiteId } from './model';
 import type { PreviewAudio, SoundRule, SoundSettingsData, Source } from './notifications';
 
 export type { SoundRule, SoundSettingsData };
 
 const DEFAULT_RULE: SoundRule = { soundId: 'system', volume: 80, muted: false };
-const SOURCES: readonly Source[] = ['mail', 'application', ...SITE_ORDER];
 const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
 
 export function resolveSoundRule(
@@ -445,7 +445,7 @@ export function SoundSettings({
         </div>
 
         <div className="sound-sources">
-          {SOURCES.map((src) => {
+          {NOTIFICATION_SOURCES.map((src) => {
             const rule = resolveSoundRule(settings, workspaceId, src);
             const label = sourceLabel(src);
             return (

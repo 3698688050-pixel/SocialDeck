@@ -276,3 +276,13 @@ describe('话术面板的多语言资源', () => {
     expect(within(dialog).getByRole('button', { name: 'Create' })).toBeEnabled();
   });
 });
+
+it('reveals a saved snippet when the previous filter would hide it', async () => {
+  const { main } = await openSnippets(new FakeBridge());
+  await createSnippet(main, '旧回复', '原文');
+  const search = within(main).getByRole('searchbox');
+  fireEvent.change(search, { target: { value: '旧回复' } });
+  await createSnippet(main, '新回复', '新内容');
+  expect(search).toHaveValue('');
+  expect(within(main).getByRole('heading', { name: '新回复' })).toBeInTheDocument();
+});

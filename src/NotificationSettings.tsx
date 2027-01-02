@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { NOTIFICATION_SOURCES } from './notifications';
 import type { AppBridge } from './bridge';
 import type { ResolvedUi } from './i18n';
-import { SITE_NAMES, SITE_ORDER, type SiteId } from './model';
-import type { NotificationAction, NotificationPreferences, NotificationStatus, Permission, Source } from './notifications';
+import { SITE_NAMES, SOCIAL_ORDER, type SiteId } from './model';
+import type { NotificationAction, NotificationPreferences, NotificationStatus, Permission } from './notifications';
 import { MailAccountsPage } from './MailAccountsPage';
 import './notifications.css';
 
@@ -46,7 +47,6 @@ const labels = {
   loading: ['正在读取…', '正在讀取…', 'Loading…'],
 } as const;
 const permissions: Permission[] = ['unset', 'allow', 'deny', 'revoked'];
-const sources: Source[] = ['mail', 'application', ...SITE_ORDER];
 const hhmm = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
 
 interface Props {
@@ -125,10 +125,10 @@ function Editor({ workspace, bridge, ui, disabled, onOpenSite, onOpenNotificatio
       <small>{t(invalid ? 'invalid' : 'local')}</small>
     </div>
     <div className="alerts-sources">
-      {sources.map(source => {
+      {NOTIFICATION_SOURCES.map(source => {
         const site = source === 'mail' || source === 'application' ? undefined : source;
         const name = site ? SITE_NAMES[site] : t(source === 'mail' ? 'mail' : 'application');
-        const idx = site ? SITE_ORDER.indexOf(site) : -1;
+        const idx = site ? SOCIAL_ORDER.indexOf(site) : -1;
         const choice = draft.web[idx];
         const actual = state.preferences.web[idx];
         const status = actual === 'deny' ? 'denied' : actual === 'revoked' ? 'revoked' : state.web[idx];

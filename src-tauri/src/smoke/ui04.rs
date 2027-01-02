@@ -55,7 +55,7 @@ fn first_launch(host: &Host, c: &Control, rail: &crate::View) {
     });
     assert_eq!(split.deck.ratio, 50);
     assert_eq!(split.deck.focus, crate::workspace::Pane::Left);
-    assert_eq!(split.low_memory, [false; 4]);
+    assert_eq!(split.low_memory, [false; Site::COUNT]);
     let wa_id = split.ids[Site::Whatsapp as usize].unwrap();
     let x_id = split.ids[Site::X as usize].unwrap();
     wait_until(
@@ -278,6 +278,128 @@ fn first_launch(host: &Host, c: &Control, rail: &crate::View) {
     wait(c, 8, |r| r.active == Some(Site::X));
     println!("PASS toolbar navigation and keyboard shortcuts act on focused pane");
 
+    // Use the same loopback fixture and native manager as the other sites.
+    let muse = Site::Muse as usize;
+    assert!(wait(c, 5, |_| true).ids[muse].is_none());
+    wait_until(
+        rail,
+        8,
+        "packaged Muse icon",
+        "document.querySelector('button.mail + button.muse img')?.naturalWidth > 0",
+    );
+    click_selector(rail, "Muse below mail", "button.mail + button.muse");
+    let ready = wait(c, 15, |r| {
+        r.active == Some(Site::Muse) && r.phases[muse] == Some(Phase::Ready)
+    });
+    let muse_id = ready.ids[muse].unwrap();
+    let view = host.get_webview(&format!("muse-{muse_id}")).unwrap();
+    assert_eq!(view.url().unwrap(), local_url(Site::Muse).unwrap());
+    // Only the loopback fixture is scripted. Verify both the opener and close callback.
+    let open_login = || {
+        view.eval("window.loginTest = window.open('/muse/login', '_blank')")
+            .unwrap();
+        wait_until(
+            &view,
+            12,
+            "Muse login in opener environment",
+            "window.loginTest?.location.pathname === '/muse/login'",
+        );
+    };
+    // Gmail connections can reserve a window before the OAuth URL is ready.
+    view.eval("window.loginTest = window.open('', '_blank')")
+        .unwrap();
+    wait_until(
+        &view,
+        8,
+        "Muse reserved a blank OAuth window",
+        "window.loginTest && !window.loginTest.closed && window.loginTest.location.href === 'about:blank'",
+    );
+    let login = host
+        .get_webview_window(&format!("login-{muse_id}"))
+        .unwrap();
+    assert!(!login.is_visible().unwrap());
+    view.eval("window.loginTest.location = '/muse/relay?u=' + encodeURIComponent(location.origin + '/muse/google') + '&h=test'")
+        .unwrap();
+    wait_until(
+        &view,
+        8,
+        "Google fixture",
+        "window.loginTest.location.pathname === '/muse/google'",
+    );
+    let showing = Instant::now();
+    while !login.is_visible().unwrap() {
+        assert!(
+            showing.elapsed() < Duration::from_secs(5),
+            "Google window did not show"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    login
+        .eval("location.href = 'https://blocked.invalid/'")
+        .unwrap();
+    wait(c, 8, |r| {
+        r.details[muse].as_ref().and_then(|d| d.3.as_deref()) == Some("blocked.invalid")
+    });
+    assert_eq!(login.url().unwrap().path(), "/muse/google");
+    login.eval("location.href = '/muse/return'").unwrap();
+    wait_until(
+        &view,
+        8,
+        "Muse redirect",
+        "window.loginTest.location.pathname === '/muse/return'",
+    );
+    login
+        .eval("window.opener.loginReturned = true; window.close()")
+        .unwrap();
+    wait_until(
+        &view,
+        8,
+        "Muse login callback",
+        "window.loginReturned === true && window.loginTest.closed",
+    );
+    let closed = Instant::now();
+    while host
+        .get_webview_window(&format!("login-{muse_id}"))
+        .is_some()
+    {
+        assert!(
+            closed.elapsed() < Duration::from_secs(4),
+            "stale Tauri login window"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    println!("PASS Muse hidden relay reached Google fixture and returned to its opener");
+    view.eval("window.rejected = window.open('about:blank', '_blank'); window.rejected.location = '/muse/relay?u=https%3A%2F%2Funrelated.invalid%2F&h=test'").unwrap();
+    wait(c, 8, |r| {
+        r.details[muse].as_ref().and_then(|d| d.3.as_deref()) == Some("unrelated.invalid")
+    });
+    wait_until(
+        &view,
+        8,
+        "rejected reservation released",
+        "window.rejected.closed",
+    );
+    println!("PASS Muse rejected non-Google first navigation and released the popup");
+    open_login();
+    let login = host
+        .get_webview_window(&format!("login-{muse_id}"))
+        .unwrap();
+    login
+        .eval("location.href = 'https://example.invalid/blocked'")
+        .unwrap();
+    wait(c, 8, |r| {
+        r.details[muse].as_ref().and_then(|d| d.3.as_deref()) == Some("example.invalid")
+    });
+    assert_eq!(login.url().unwrap().path(), "/muse/login");
+    send_key(rail, None, "2", "ctrlKey: true");
+    wait(c, 8, |r| r.active == Some(Site::X));
+    send_key(rail, None, "6", "ctrlKey: true");
+    let resumed = wait(c, 8, |r| r.active == Some(Site::Muse));
+    assert_eq!(resumed.ids[muse], Some(muse_id));
+    send_key(rail, None, "2", "ctrlKey: true");
+    wait(c, 8, |r| r.active == Some(Site::X));
+    println!("PASS Muse below mail, lazy load and Ctrl+6 reuse");
+
     // 9. File download save + duplicate/cancel + external origin blocked.
     std::env::set_var("SOCIALDECK_SMOKE_DOWNLOAD", "save");
     let download_file = root.join("download.bin");
@@ -373,6 +495,10 @@ fn first_launch(host: &Host, c: &Control, rail: &crate::View) {
     let personal = spaces.spaces[0].id.clone();
     let work = spaces.spaces[1].id.clone();
     assert_eq!(spaces.active, work);
+    assert!(host
+        .get_webview_window(&format!("login-{muse_id}"))
+        .is_none());
+    println!("PASS Muse login rejects unrelated origins and closes on workspace switch");
 
     let measure = std::env::var_os("SOCIALDECK_MEASURE_SPLIT").is_some();
     for step in 0..50 {

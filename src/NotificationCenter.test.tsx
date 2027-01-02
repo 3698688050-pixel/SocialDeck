@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import type { MailAccount, MailCapabilities, NotificationEvent } from './mail';
-import { NotificationCenterPage } from './NotificationCenterPage';
+import { FakeBridge } from './test/FakeBridge';
+import { NotificationCenterOverlay, NotificationCenterPage } from './NotificationCenterPage';
 
 const account: MailAccount = {
   scope: { workspaceId: 'default', accountId: '10000000-0000-4000-8000-000000000001' },
@@ -213,4 +214,51 @@ test('requires confirmation for single/batch mail delete & move, filters out soc
   expect(onResolveConflict).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '确认执行' }));
   expect(onResolveConflict).toHaveBeenCalledWith(account.scope.accountId, 'INBOX');
+});
+
+test('sends one read and one dismiss command for the selected notifications', async () => {
+  const bridge = new FakeBridge();
+  bridge.notificationEvents.set('default', Array.from({ length: 20 }, (_, i) => ({ ...events[1], id: `s${i}`, unread: true })));
+  const calls = vi.spyOn(bridge, 'notifications');
+  render(<NotificationCenterOverlay bridge={bridge} ui="en" workspaceId="default" onOpenSite={vi.fn()} onClose={vi.fn()} />);
+  fireEvent.click(await screen.findByLabelText('Select all'));
+  const batch = within(screen.getByLabelText('batch-actions'));
+  await act(async () => fireEvent.click(batch.getByText('Mark read')));
+  expect(calls.mock.calls.filter(([, action]) => action.kind === 'setEventsRead')).toHaveLength(1);
+  expect(bridge.notificationEvents.get('default')?.every(e => !e.unread)).toBe(true);
+  await act(async () => fireEvent.click(batch.getByText('Dismiss')));
+  expect(calls.mock.calls.filter(([, action]) => action.kind === 'dismissEvents')).toHaveLength(1);
+  expect(screen.queryByText('X web alert')).toBeNull();
+});
+
+test('a hidden mail item cannot be confirmed after filtering; IME Escape keeps the dialog open', () => {
+  const onMailAction = vi.fn();
+  render(<NotificationCenterPage ui="zhHans" workspaceId="default" events={events} accounts={[account]}
+    capabilities={{ [account.scope.accountId]: { ...readOnlyCaps, moveMessages: true } }}
+    links={{}} mutedSources={[]} onToggleRead={vi.fn()} onDismiss={vi.fn()} onOpenSite={vi.fn()} onMailAction={onMailAction} />);
+  fireEvent.click(screen.getByText('移动'));
+  fireEvent.keyDown(screen.getByLabelText('目标文件夹'), { key: 'Escape', isComposing: true });
+  expect(screen.queryByRole('dialog')).not.toBeNull();
+  fireEvent.change(screen.getByLabelText('类型'), { target: { value: 'webNotification' } });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(onMailAction).not.toHaveBeenCalled();
+});
+
+test('a refresh cannot supersede an in-flight dismiss', async () => {
+  const bridge = new FakeBridge();
+  bridge.notificationEvents.set('default', [{ ...events[1] }]);
+  render(<NotificationCenterOverlay bridge={bridge} ui="en" workspaceId="default" onOpenSite={vi.fn()} onClose={vi.fn()} />);
+  fireEvent.click(await screen.findByLabelText('Select all'));
+  let resume!: () => void;
+  const wait = new Promise<void>(resolve => { resume = resolve; });
+  const original = bridge.notifications.bind(bridge);
+  const calls = vi.spyOn(bridge, 'notifications').mockImplementation(async (...args) => {
+    await wait;
+    return original(...args);
+  });
+  fireEvent.click(within(screen.getByLabelText('batch-actions')).getByText('Dismiss'));
+  fireEvent.click(screen.getByText('Refresh'));
+  expect(calls).toHaveBeenCalledTimes(1);
+  await act(async () => resume());
+  expect(screen.queryByText('X web alert')).toBeNull();
 });

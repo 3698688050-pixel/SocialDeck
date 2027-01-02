@@ -17,7 +17,7 @@ describe('BrowserDeck', () => {
     const single: DeckState = { ...deck, split: false, focus: 'left', panes: [deck.panes[0]] };
     render(<BrowserDeck deck={single} ui="zhHans" busy={false} onAction={onAction} />);
     const select = screen.getByRole('combobox', { name: '选择第二个平台' });
-    expect(within(select).getAllByRole('option').map((item) => item.textContent)).toEqual(['X', 'Instagram', 'Telegram']);
+    expect(within(select).getAllByRole('option').map((item) => item.textContent)).toEqual(['X', 'Instagram', 'Telegram', 'Muse']);
     expect(screen.queryByRole('separator')).toBeNull();
     expect(screen.queryByRole('button', { name: 'WhatsApp' })).toBeNull();
     expect(onAction).not.toHaveBeenCalled();
